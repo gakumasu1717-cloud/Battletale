@@ -1543,7 +1543,7 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
     ui.refreshPanel();
     const m = /<div class="pk-msg talk"[^>]*>([\s\S]*?)<span class="pk-arrow">/.exec(panel.innerHTML);
     if (!m) break;
-    seen.push(...[...m[1].matchAll(/<div>([\s\S]*?)<\/div>/g)].map(x => x[1].replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>')));
+    seen.push(...[...m[1].matchAll(/<div>([\s\S]*?)<\/div>/g)].map(x => x[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>')));
     api.ui.lastTap = 0; tap();
   }
   const esc = l => l;
@@ -1698,6 +1698,39 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
   // without art: portrait or emblem, no camera when nothing is playing
   const plain = PKU.stageScene(V, { ui: {} });
   assert.doesNotMatch(plain, /cam[12]/); assert.match(plain, /su-card/);
+});
+
+/* 75 */ await test('키트를 시트와 한 번에: 시트 호출이 코드까지 쓰면 추가 호출 없음 · 틀린 조각만 한 번 고침', async () => {
+  const mk = kit => {
+    const calls = [];
+    const deps = {
+      persona: () => ({ name: '카인', text: '보라 검기를 쓰는 검사.' }), statFields: () => null, statedRank: () => '',
+      auxReady: () => true, toast: () => {}, trace: () => {}, lore: async () => '', settings: () => ({}), cache: { set: () => {} },
+      auxJson: async msgs => {
+        const text = msgs.map(m => m.content).join('\n');
+        calls.push(text);
+        if (/combat kit/.test(text)) return { passive: { name: '잔영', desc: 'x', code: "if (ctx.hook === 'beforeAttack') fx.dmgMul(1.1, '잔영');" }, skills: [{ skill: '보라 베기', name: '검흔', code: "if (ctx.hook === 'onUse') fx.flag('mark', 1);" }] };
+        return { tier: 'C', kit, stats: { STR: 60 }, skills: ['보라 베기: 물리 70', '그림자 찌르기: 물리 60'] };
+      },
+    };
+    return { calls, deps };
+  };
+  const good = { passive: { name: '잔영', desc: '베기마다 잔영이 남는다', code: "if (ctx.hook === 'afterAttack') fx.flag('echo', (ctx.mem.echo || 0) + 1);" }, skills: [{ skill: '보라 베기', name: '검흔', desc: 'x', code: "if (ctx.hook === 'onUse') fx.flag('mark', 1);" }] };
+  let t = mk(good);
+  let s = G.stateOf({}); s.profile = PROFILE;
+  let sh = await G.ensurePlayer(s, t.deps, { force: true });
+  assert.equal(t.calls.length, 1, 'the sheet call already carries the code');
+  assert.match(t.calls[0], /Coded kit — design it WITH the sheet/);
+  assert.equal(sh.customPassive?.name, '잔영');
+  assert.equal(sh.skills.find(k => k.name === '보라 베기')?.customFx?.name, '검흔');
+  // a broken skill piece: the passive is kept, one fixing call fills the skill
+  t = mk({ ...good, skills: [{ skill: '보라 베기', name: '나쁨', code: "chat.innerHTML = 1" }] });
+  s = G.stateOf({}); s.profile = PROFILE;
+  sh = await G.ensurePlayer(s, t.deps, { force: true });
+  assert.equal(t.calls.length, 2);
+  assert.match(t.calls[1], /Previous attempt failed/);
+  assert.equal(sh.customPassive?.desc, '베기마다 잔영이 남는다', 'the passive from the sheet call is kept');
+  assert.equal(sh.skills.find(k => k.name === '보라 베기')?.customFx?.name, '검흔');
 });
 
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);

@@ -2,7 +2,7 @@
 import { escapeHtml as h, pct, norm } from './util.js';
 import { STATUS, DERIVED_KO, DERIVED_USE, statRoles, formulaText, ELEMENT_KO, THREAT_KO, ITEM_KIND_KO, inferItem, skillLine, normalizeSkill, typeName, POKE_KO, typeIn, typesFor, toPoke, elementId, TIER_PRESETS, TRAITS, rulesToText } from './catalog.js';
 import { eventLines, pkLines, josa } from './narrate.js';
-import { scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf } from './pkui.js';
+import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf } from './pkui.js';
 import { findFighter } from './engine.js';
 import { THREAT_LABEL } from './engine.js';
 import { msgKey, profileOf, MODES, modeOf, allowedModes, LIMITS } from './game.js';
@@ -195,8 +195,11 @@ export function refreshPanel() {
   const sd = p.querySelector('.sd-body'); if (sd) sd.scrollTop = keep;
   animateBars(p);
   // Popups and HP slides play once per turn, not on every redraw.
-  api.ui.fx = null; api.ui.anim = null; api.ui.atk = null; api.ui.cam = null;
-  api.ui.prevHp = null;
+  // Popups and HP slides play once per step. On the stage a redraw in the middle of a step (a save, a picture
+  // arriving) keeps them and picks the motion up where it was, so the shot is not cut short.
+  const u = api.ui;
+  const live = stageOn() && u.camStart && Date.now() - u.camStart < camMs() + 300 && !!u.steps && (u.stepPos ?? 0) < u.steps.length && (u.linePos ?? 0) === 0;
+  if (!live) { u.fx = null; u.anim = null; u.atk = null; u.cam = null; u.prevHp = null; u.camStart = 0; }
   scheduleAuto();
 }
 
@@ -671,7 +674,7 @@ function battleTab(s) {
   const ui = api.ui;
   ui.typeSystem = p.typeSystem;
   const threat = THREAT_LABEL[b.threat?.level];
-  const ctx = { ui, busy, inventory: s.inventory, settings: api.settings(), spLabel: p.spLabel, value: id => document.getElementById(id)?.value?.trim() ?? '', art: F => api.stageArt?.(F), camMs: camMs() };
+  const ctx = { ui, busy, inventory: s.inventory, settings: api.settings(), spLabel: p.spLabel, value: id => document.getElementById(id)?.value?.trim() ?? '', art: F => api.stageArt?.(F), camMs: camMs(), camEl: ui.camStart ? Date.now() - ui.camStart : 0 };
   const V = M.view(b.st, p, ctx);
   const terr = b.st.terrain ?? [];
   const STG_KO = { pow: '공격', mag: '특공', def: '방어', res: '특방', spd: '스피드', acc: '명중', eva: '회피', luk: '운' };
@@ -716,10 +719,13 @@ function battleTab(s) {
   const stepLines = stepping ? ui.steps[ui.stepPos].lines : [];
   const lp = ui.linePos ?? 0;
   const morePages = stepping && lp + PAGE < stepLines.length;
+  const fightersAll = (b.st.b ?? b.st).fighters ?? [];
+  const ink = makeInk(fightersAll, [...b.history.flatMap(x => x.events ?? []), ...(ui.lastEvents ?? [])], p.typeSystem);
+  ctx.ink = ink.who;
   const box = stepping
-    ? `${playOrder(ui)}<div class="pk-msg talk" data-act="pk:next">${stepLines.slice(lp, lp + PAGE).map(l => `<div>${h(l)}</div>`).join('')}<span class="pk-arrow">${morePages ? '…' : '▼'}</span><span class="pk-stepn">${ui.stepPos + 1}/${ui.steps.length}</span>${ui.steps.length - ui.stepPos > 1 ? '<button class="pk-skip" data-act="pk:skip" title="이번 턴 남은 장면 건너뛰기">건너뛰기</button>' : ''}</div>`
+    ? `${playOrder(ui, ink)}<div class="pk-msg talk" data-act="pk:next">${stepLines.slice(lp, lp + PAGE).map(l => `<div>${inkLine(l, ink)}</div>`).join('')}<span class="pk-arrow">${morePages ? '…' : '▼'}</span><span class="pk-stepn">${ui.stepPos + 1}/${ui.steps.length}</span>${ui.steps.length - ui.stepPos > 1 ? '<button class="pk-skip" data-act="pk:skip" title="이번 턴 남은 장면 건너뛰기">건너뛰기</button>' : ''}</div>`
     : talking
-    ? `<div class="pk-msg talk" data-act="pk:next">${msg.slice(pos, pos + 2).map(l => `<div>${h(l)}</div>`).join('')}<span class="pk-arrow">▼</span>${msg.length - pos > 2 ? '<button class="pk-skip" data-act="pk:skip" title="건너뛰기">건너뛰기</button>' : ''}</div>`
+    ? `<div class="pk-msg talk" data-act="pk:next">${msg.slice(pos, pos + 2).map(l => `<div>${inkLine(l, ink)}</div>`).join('')}<span class="pk-arrow">▼</span>${msg.length - pos > 2 ? '<button class="pk-skip" data-act="pk:skip" title="건너뛰기">건너뛰기</button>' : ''}</div>`
     : `<div class="pk-msg idle">${h(V.idle ?? '')}</div>`;
   let menu = '';
   const forced = M.forced?.(b.st);
@@ -772,7 +778,7 @@ function battleTab(s) {
   const playing = stepping && hist.length ? hist.at(-1) : null;
   const shownNow = playing ? ui.steps.slice(0, ui.stepPos).flatMap(st => st.lines).concat(stepLines.slice(0, lp + PAGE)) : null;
   const recent = hist.flatMap(e => [`— ${e.turn}턴 —`, ...(e === playing ? shownNow : pkLines(e.events))]);
-  const log = recent.length ? `<details class="pk-log" ${ui.logOpen ? 'open' : ''} data-log><summary>전투 기록</summary><div>${recent.map(l => `<div class="${l.startsWith('—') ? 'pk-log-t' : ''}">${h(l)}</div>`).join('')}</div></details>` : '';
+  const log = recent.length ? `<details class="pk-log" ${ui.logOpen ? 'open' : ''} data-log><summary>전투 기록</summary><div>${recent.map(l => `<div class="${l.startsWith('—') ? 'pk-log-t' : ''}">${l.startsWith('—') ? h(l) : inkLine(l, ink)}</div>`).join('')}</div></details>` : '';
   return `<div class="pk-wrap lr ${busy ? 'busy' : ''}">${head}${stage}${showBox && !inField ? box : ''}<div class="pk-actions ${busy ? 'off' : ''}">${menu}</div>${log}${inspector}${peeker}
     ${api.settings().playMode === 'chat' ? '<div class="bt-note">채팅 모드: 버튼은 입력창에 명령을 넣어요.</div>' : ''}</div>`;
 }
@@ -796,7 +802,41 @@ function orderLine(order) {
 }
 
 /** The order this turn actually played in (from its steps), with the actor on screen highlighted. */
-function playOrder(ui) {
+/* ---------- Battle text in colour: each fighter keeps one colour (allies cool, enemies warm, by line-up order),
+ * skill names take their type colour, so "who did what" reads at a glance in the message box and the log. ---------- */
+const ALLY_INK = ['#7cc4ff', '#7fe0b8', '#b9a8ff', '#63d6e8', '#a8d977'];
+const FOE_INK = ['#ff8f7f', '#ffb55e', '#ff86c0', '#e8d264', '#d993ff', '#ffa3a3', '#f0a85c', '#c8a6ff'];
+function inkOf(fighters) {
+  const map = {};
+  let a = 0, e = 0;
+  for (const f of fighters ?? []) map[f.name] ??= f.side === 'enemy' ? FOE_INK[e++ % FOE_INK.length] : ALLY_INK[a++ % ALLY_INK.length];
+  return map;
+}
+function skillInk(events, sys) {
+  const map = {};
+  for (const e of events ?? []) {
+    if (e.t !== 'use' || !e.skill || e.basic) continue;
+    const t = e.element && !['none', 'physical'].includes(e.element) ? typeIn(e.element, sys) : 'normal';
+    map[e.skill] ??= typeHex(t);
+  }
+  return map;
+}
+/** Escape one line and colour the names and skills in it. */
+function inkLine(line, ink) {
+  const text = h(line);
+  if (!ink?.re) return text;
+  return text.replace(ink.re, m => (ink.who[m] ? `<b class="ink-who" style="color:${ink.who[m]}">${m}</b>` : ink.sk[m] ? `<b class="ink-sk" style="--sc:${ink.sk[m]}">${m}</b>` : m));
+}
+function makeInk(fighters, events, sys) {
+  const who = {}, sk = {};
+  for (const [n, c] of Object.entries(inkOf(fighters))) who[h(n)] = c;
+  for (const [n, c] of Object.entries(skillInk(events, sys))) if (n.length > 1) sk[h(n)] = c;
+  const keys = [...Object.keys(who), ...Object.keys(sk)].filter(Boolean).sort((x, y) => y.length - x.length);
+  const re = keys.length ? new RegExp(keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
+  return { who, sk, re };
+}
+
+function playOrder(ui, ink = null) {
   const sideOf = n => ui.turnStart?.[n]?.side ?? '';
   const acts = [];
   (ui.steps ?? []).forEach((st, i) => {
@@ -806,7 +846,7 @@ function playOrder(ui) {
   });
   if (acts.length < 2) return '';
   const short = n => (n.length > 5 ? `${n.slice(0, 4)}…` : n);
-  return `<div class="pk-order pk-order-live">${acts.map((a, k) => `<span class="${sideOf(a.who)} ${a.i === ui.stepPos ? 'now' : a.i < ui.stepPos ? 'done' : ''}"><i>${k + 1}</i>${h(short(a.who))}</span>`).join('<b>›</b>')}<small class="pk-order-k">이번 턴</small></div>`;
+  return `<div class="pk-order pk-order-live">${acts.map((a, k) => `<span class="${sideOf(a.who)} ${a.i === ui.stepPos ? 'now' : a.i < ui.stepPos ? 'done' : ''}"><i>${k + 1}</i><span style="${ink?.who?.[h(a.who)] ? `color:${ink.who[h(a.who)]}` : ''}">${h(short(a.who))}</span></span>`).join('<b>›</b>')}<small class="pk-order-k">이번 턴</small></div>`;
 }
 
 /* Pokémon-style message window: the last turn, short. */
@@ -846,6 +886,7 @@ function computeFx(ui) {
   }
   ui.fx = fx; ui.anim = anim; ui.atk = atk;
   ui.cam = camPlan(ui.lastEvents ?? [], ui.typeSystem);
+  ui.camStart = Date.now();
 }
 
 /**
@@ -853,7 +894,8 @@ function computeFx(ui) {
  * falls. Steps with nobody acting (poison ticks, terrain) just look at whoever is affected.
  */
 function camPlan(events, sys = 'world') {
-  const use = events.find(e => ['use', 'item', 'improv'].includes(e.t));
+  // Who acts: a skill / item / improvised action, else a stance (guard, rest, charging up, stepping back…).
+  const use = events.find(e => ['use', 'item', 'improv'].includes(e.t)) ?? events.find(e => ['defend', 'rest', 'charge', 'swap', 'protect', 'flee', 'switch', 'sendout'].includes(e.t) && e.who);
   const actor = use?.who ?? null;
   const pose = new Map();
   const mark = (n, p) => { if (!n || n === actor) return; const cur = pose.get(n); if (cur === 'hit') return; if (p === 'hit' || !cur || (cur === 'aid' && p === 'miss')) pose.set(n, p); };
@@ -869,7 +911,9 @@ function camPlan(events, sys = 'world') {
   const targets = [...pose].map(([name, p]) => ({ name, pose: p })).slice(0, 8);
   if (!actor && !targets.length) return null;
   const t = use?.element && !['none', 'physical'].includes(use.element) ? typeIn(use.element, sys) : 'normal';
-  return { actor, targets, ko, color: TYPE_HEX[t] ?? '#e8e8e8' };
+  // Nothing landing on anyone else (a self buff, a guard, a charge): the actor powers up on screen instead.
+  const cast = !!actor && !targets.length;
+  return { actor, targets, ko, cast, color: t === 'normal' && cast ? '#ffd98a' : TYPE_HEX[t] ?? '#e8e8e8' };
 }
 
 function resultScreen(s, b) {
@@ -1628,9 +1672,9 @@ function onChange(e) {
     api.toast(`${picks.size}장 등록 중…`);
     Promise.all([...picks].map(([k, f]) => shrinkSprite(f).then(r => ({ slot: k, ...r }))))
       .then(async items => {
-        let facing = null;
-        if (json) { try { const j = JSON.parse(await json.text()); if (j?.facing === 'right' || j?.facing === 'left') facing = j.facing; } catch { /* optional */ } }
-        return api.setSpriteFiles(v, items, facing);
+        let facing = null, fill = null;
+        if (json) { try { const j = JSON.parse(await json.text()); if (j?.facing === 'right' || j?.facing === 'left') facing = j.facing; if (Number(j?.fill) > 0) fill = Number(j.fill); } catch { /* optional */ } }
+        return api.setSpriteFiles(v, items, facing, fill);
       })
       .catch(() => api.toast('그림을 읽지 못했어요.', 'error'));
     return;

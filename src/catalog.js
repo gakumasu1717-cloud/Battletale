@@ -318,6 +318,8 @@ export function safeSprites(raw) {
   for (const k of SPRITE_SLOTS) { const s = spriteSrc(raw[k]); if (s) out[k] = s; }
   if (!out.idle) return null;
   out.facing = raw.facing === 'right' ? 'right' : 'left';
+  const fill = Number(raw.fill);
+  if (fill >= 0.3 && fill < 1) out.fill = Math.round(fill * 1000) / 1000; // share of the picture height the standing figure fills
   return out;
 }
 

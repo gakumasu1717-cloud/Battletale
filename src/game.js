@@ -151,7 +151,7 @@ export async function ensurePlayer(s, deps, { force = false, extra = '', instruc
       const own = deps.matchLore ? ((await deps.matchLore(`${persona.name}\n${persona.text}`).catch(() => null))?.text ?? '') : '';
       const story = deps.mentions?.([persona.name]) ?? '';
       const worldLore = s.brief ? '' : await deps.lore();
-      raw = await deps.auxJson(sheetMessages({ profile, lore: worldLore, persona: persona.text, personaName: persona.name, statFields, own, story, brief: briefText(s.brief), card: deps.character?.() ?? '', scene: deps.scene?.(Number(deps.settings?.()?.sheetScene) || 4), keepSkills: extra || s.playerConcept || '', current, instruction, feedback, previous: feedback ? s.player : null, tier: fixedTier, statedRank: mapRank || (!fixedTier && stated ? `${statedRaw} (= ${stated.name})` : ''), maxSkills }), { maxTokens: 2400 });
+      raw = await deps.auxJson(sheetMessages({ profile, lore: worldLore, persona: persona.text, personaName: persona.name, statFields, own, story, brief: briefText(s.brief), card: deps.character?.() ?? '', scene: deps.scene?.(Number(deps.settings?.()?.sheetScene) || 4), keepSkills: extra || s.playerConcept || '', current, instruction, feedback, previous: feedback ? s.player : null, tier: fixedTier, statedRank: mapRank || (!fixedTier && stated ? `${statedRaw} (= ${stated.name})` : ''), maxSkills, codeKit: kitInSheet(deps) && !current }), { maxTokens: kitInSheet(deps) && !current ? 5200 : 2400 });
     } catch (e) {
       if (force) throw e;
       deps.toast?.(`시트 생성 실패 → 상태창/기본값 사용 (${e.message})`, 'warning');
@@ -229,16 +229,14 @@ export function rememberRankAlias(s, deps, tierName, alias) {
  * sheet builder's design notes (raw.kit). Every piece is security-checked and dry-run; what fails is left out.
  * Mutates the sheet. Off when the setting is off, custom code is disallowed, or there is no aux model.
  */
+/** Fresh sheets code their kit in the same call when the kit setting, custom code and the aux model are all on. */
+export const kitInSheet = deps => { const set = deps.settings?.() ?? {}; return set.autoKit !== false && set.customPassives !== false && !!deps.auxReady?.(); };
+
 export async function codeKit(s, deps, sheet, kit = {}, { concept = '', feedback = '' } = {}) {
   const set = deps.settings?.() ?? {};
   if (!sheet || set.autoKit === false || set.customPassives === false || !deps.auxReady?.()) return null;
   const profile = profileOf(s);
-  let prevError = '', best = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let raw;
-    try {
-      raw = await deps.auxJson(kitMessages({ profile, sheet, kit, concept, brief: briefText(s.brief), feedback, prevError }), { maxTokens: 3000, label: `고유 효과 세트 (${sheet.name}${attempt ? ' · 재시도' : ''})` });
-    } catch (e) { deps.trace?.('error', `고유 효과 세트 실패 · ${sheet.name}`, String(e?.message ?? e)); return best; }
+  const check = raw => {
     const got = { passive: null, fx: {}, errors: [] };
     const cp = normalizeCustomPassive(raw?.passive);
     if (cp) { const t = testPassive(cp); if (t.ok) got.passive = { ...cp, enabled: true, valid: true }; else got.errors.push(`passive: ${t.error}`); }
@@ -250,14 +248,38 @@ export async function codeKit(s, deps, sheet, kit = {}, { concept = '', feedback
       const t = testPassive(c, { skill: k });
       if (t.ok) got.fx[k.name] = { ...c, enabled: true, valid: true }; else got.errors.push(`${k.name}: ${t.error}`);
     }
-    if (!best || (got.passive ? 1 : 0) + Object.keys(got.fx).length > (best.passive ? 1 : 0) + Object.keys(best.fx).length) best = got;
-    if (!got.errors.length) break;
+    return got;
+  };
+  // Pieces that pass are kept; a later attempt only fills what is still missing.
+  const best = { passive: null, fx: {}, errors: [] };
+  const take = got => {
+    if (!best.passive && got.passive) best.passive = got.passive;
+    for (const [n, f] of Object.entries(got.fx)) if (!best.fx[n] && Object.keys(best.fx).length < 2) best.fx[n] = f;
+    best.errors = got.errors;
+  };
+  // The sheet builder already wrote the code (one call): check it, and only call again for what failed.
+  const inline = kit && (kit.passive?.code || (Array.isArray(kit.skills) && kit.skills.some(x => x?.code))) ? kit : null;
+  let prevError = '', calls = 0;
+  if (inline) {
+    const got = check(inline);
+    take(got);
     prevError = got.errors.join('\n');
   }
-  if (!best) return null;
+  const done = () => !!best.passive && !best.errors.length;
+  for (let attempt = 0; attempt < (inline ? 1 : 2) && !done(); attempt++) {
+    let raw;
+    calls++;
+    try {
+      raw = await deps.auxJson(kitMessages({ profile, sheet, kit, concept, brief: briefText(s.brief), feedback, prevError }), { maxTokens: 3000, label: `고유 효과 세트 (${sheet.name}${attempt || inline ? ' · 고치기' : ''})` });
+    } catch (e) { deps.trace?.('error', `고유 효과 세트 실패 · ${sheet.name}`, String(e?.message ?? e)); break; }
+    const got = check(raw);
+    take(got);
+    prevError = got.errors.join('\n');
+  }
+  if (!best.passive && !Object.keys(best.fx).length) return null;
   if (best.passive) sheet.customPassive = best.passive;
   for (const [n, fx] of Object.entries(best.fx)) { const k = sheet.skills.find(x => x.name === n); if (k) k.customFx = fx; }
-  deps.trace?.('aux', `고유 효과 세트 · ${sheet.name}`, [best.passive ? `고유: ${best.passive.name} — ${best.passive.desc}` : '고유: (없음)', ...Object.entries(best.fx).map(([n, f]) => `${n}: ${f.name} — ${f.desc}`), ...(best.errors.length ? ['', '제외된 것:', ...best.errors] : [])].join('\n'));
+  deps.trace?.('aux', `고유 효과 세트 · ${sheet.name}${inline ? ` (시트와 함께 설계${calls ? ` · 고치기 ${calls}번` : ''})` : ''}`, [best.passive ? `고유: ${best.passive.name} — ${best.passive.desc}` : '고유: (없음)', ...Object.entries(best.fx).map(([n, f]) => `${n}: ${f.name} — ${f.desc}`), ...(best.errors.length ? ['', '제외된 것:', ...best.errors] : [])].join('\n'));
   return best;
 }
 

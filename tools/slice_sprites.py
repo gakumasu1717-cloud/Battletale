@@ -69,7 +69,66 @@ def solid_bbox(img):
     return alpha.getbbox()
 
 
-def cell_box(spec, cols, rows, w, h):
+def auto_cells(img, min_gap=4, min_size=14):
+    """Find each figure on a sheet: bands of rows separated by empty rows, then figures split by empty columns."""
+    a = img.getchannel('A').point(lambda v: 255 if v >= SOLID else 0)
+    w, h = img.size
+    px = a.load()
+    def runs(flags):
+        out, start, gap = [], None, 0
+        for i, f in enumerate(flags):
+            if f:
+                if start is None: start = i
+                gap = 0
+            elif start is not None:
+                gap += 1
+                if gap >= min_gap:
+                    out.append((start, i - gap + 1)); start, gap = None, 0
+        if start is not None: out.append((start, len(flags) - gap))
+        return out
+    row_has = [any(px[x, y] for x in range(0, w, 2)) for y in range(h)]
+    cells = []
+    for y0, y1 in runs(row_has):
+        if y1 - y0 < min_size: continue
+        col_has = [any(px[x, y] for y in range(y0, y1, 2)) for x in range(w)]
+        segs = [sg for sg in runs(col_has) if sg[1] - sg[0] >= min_size]
+        for x0, x1 in segs:
+            cells.extend((a0, y0, a1, y1) for a0, a1 in split_wide(px, x0, x1, y0, y1))
+    return cells
+
+
+def split_wide(px, x0, x1, y0, y1):
+    """Poses joined only by a thin trail of effects (a sword sweep reaching the next pose) are cut apart at
+    the thinnest columns, as long as each part stays at least about half a figure wide."""
+    band = y1 - y0
+    if x1 - x0 < band * 1.3:
+        return [(x0, x1)]
+    count = [sum(1 for y in range(y0, y1) if px[x, y]) for x in range(x0, x1)]
+    thin = [c < band * 0.10 for c in count]
+    cuts, i = [], 0
+    while i < len(thin):
+        if thin[i]:
+            j = i
+            while j < len(thin) and thin[j]: j += 1
+            mid = min(range(i, j), key=lambda k: count[k])
+            cuts.append(x0 + mid)
+            i = j
+        else:
+            i += 1
+    out, start = [], x0
+    for c in cuts:
+        if c - start >= band * 0.45 and x1 - c >= band * 0.45:
+            out.append((start, c)); start = c
+    out.append((start, x1))
+    return out
+
+
+def cell_box(spec, cols, rows, w, h, auto=None):
+    if auto is not None:
+        spec = str(spec).strip()
+        if not spec.isdigit() or not (1 <= int(spec) <= len(auto)):
+            return None
+        return auto[int(spec) - 1]
     spec = str(spec).strip().lower()
     m = re.fullmatch(r'r(\d+)c(\d+)', spec)
     if m:
@@ -88,18 +147,18 @@ def cell_box(spec, cols, rows, w, h):
 def preview(sheet_path, cols, rows, bg, tol):
     img = clear_background(load(sheet_path), bg, tol)
     w, h = img.size
+    auto = auto_cells(img) if not cols else None
     board = Image.new('RGBA', img.size, (40, 42, 50, 255))
     board.alpha_composite(img)
     d = ImageDraw.Draw(board)
     try:
-        font = ImageFont.truetype('arial.ttf', max(14, int(min(w / cols, h / rows) / 8)))
+        font = ImageFont.truetype('arial.ttf', 28)
     except OSError:
         font = ImageFont.load_default()
-    for r in range(rows):
-        for c in range(cols):
-            x0, y0, x1, y1 = cell_box(r * cols + c + 1, cols, rows, w, h)
-            d.rectangle([x0, y0, x1 - 1, y1 - 1], outline=(255, 210, 74, 255), width=2)
-            d.text((x0 + 6, y0 + 4), str(r * cols + c + 1), fill=(255, 210, 74, 255), font=font, stroke_width=3, stroke_fill=(0, 0, 0, 255))
+    boxes = auto if auto is not None else [cell_box(i + 1, cols, rows, w, h) for i in range(cols * rows)]
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        d.rectangle([x0, y0, x1 - 1, y1 - 1], outline=(255, 210, 74, 255), width=2)
+        d.text((x0 + 6, y0 + 4), str(i + 1), fill=(255, 210, 74, 255), font=font, stroke_width=3, stroke_fill=(0, 0, 0, 255))
     out = os.path.splitext(sheet_path)[0] + '_grid.png'
     board.convert('RGB').save(out)
     print('칸 번호 미리보기:', out)
@@ -114,7 +173,7 @@ def fit(img):
 def main():
     ap = argparse.ArgumentParser(description='BattleTale 전투 일러 자르기', formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument('sheet', nargs='?', help='스프라이트 시트 (칸 번호를 쓸 때)')
-    ap.add_argument('--grid', default='', help='열x행, 예: 6x3')
+    ap.add_argument('--grid', default='auto', help='auto(그림마다 자동으로 찾기, 기본) 또는 열x행, 예: 6x3')
     ap.add_argument('--preview', action='store_true', help='칸 번호를 그린 미리보기만 만들기')
     for s in SLOTS:
         ap.add_argument(f'--{s}', default=None, help='칸 번호(1, r2c3) 또는 그림 파일')
@@ -129,14 +188,14 @@ def main():
     a = ap.parse_args()
 
     cols = rows = 0
-    if a.grid:
+    if a.grid and a.grid.lower() != 'auto':
         m = re.fullmatch(r'(\d+)\s*[xX*]\s*(\d+)', a.grid)
         if not m:
-            sys.exit('--grid 는 6x3 처럼 열x행으로 적어 주세요.')
+            sys.exit('--grid 는 6x3 처럼 열x행으로 적거나 auto 로 두세요.')
         cols, rows = int(m.group(1)), int(m.group(2))
     if a.preview:
-        if not a.sheet or not cols:
-            sys.exit('미리보기는 시트와 --grid 가 필요해요.')
+        if not a.sheet:
+            sys.exit('미리보기는 시트가 필요해요.')
         return preview(a.sheet, cols, rows, a.bg, a.tol)
 
     picks = {s: getattr(a, s) for s in SLOTS if getattr(a, s)}
@@ -147,56 +206,65 @@ def main():
     out_root = a.out or (os.path.join(a.st, 'data', a.user, 'user', 'images', 'BattleTale') if a.st else None)
     if not out_root:
         sys.exit('--out 또는 --st 로 저장할 곳을 알려 주세요.')
-    name = re.sub(r'[\\/:*?"<>|]', '', a.name).strip()
+    name = re.sub(r'[\/:*?"<>|]', '', a.name).strip()
     out_dir = os.path.join(out_root, name)
     os.makedirs(out_dir, exist_ok=True)
 
-    sheet = None
+    sheet, auto = None, None
     frames = {}
     for slot, spec in picks.items():
         if os.path.isfile(spec):
             frames[slot] = ('file', clear_background(load(spec), a.bg, a.tol))
             continue
-        if not a.sheet or not cols:
-            sys.exit(f'--{slot} {spec}: 파일이 없고, 칸 번호로 쓰려면 시트와 --grid 가 필요해요.')
+        if not a.sheet:
+            sys.exit(f'--{slot} {spec}: 파일이 없고, 칸 번호로 쓰려면 시트가 필요해요.')
         if sheet is None:
             sheet = clear_background(load(a.sheet), a.bg, a.tol)
-        box = cell_box(spec, cols, rows, *sheet.size)
+            auto = auto_cells(sheet) if not cols else None
+        box = cell_box(spec, cols, rows, *sheet.size, auto=auto)
         if not box:
-            sys.exit(f'--{slot} {spec}: 칸 번호(예: 7, r2c1)나 그림 파일이어야 해요.')
+            sys.exit(f'--{slot} {spec}: 미리보기(--preview)에 나온 번호여야 해요.')
         frames[slot] = ('cell', sheet.crop(box))
 
-    # Cells from one sheet share one box (their combined outline), so the figure keeps its size and stands
-    # on the same spot in every pose; a lying-down pose stays low instead of being stretched to full height.
-    cells = {s: im for s, (kind, im) in frames.items() if kind == 'cell'}
-    union = None
-    for im in cells.values():
-        bb = solid_bbox(im)
-        if bb:
-            union = bb if union is None else (min(union[0], bb[0]), min(union[1], bb[1]), max(union[2], bb[2]), max(union[3], bb[3]))
+    # Tight figure per pose, then every pose goes on a canvas of one shared height, standing on the bottom edge
+    # with the feet in the middle: poses keep their size against each other and the feet stay on one spot, while
+    # a sword sweep or a lying pose simply takes more width / less height.
+    figs = {}
     for slot, (kind, im) in frames.items():
-        bb = union if kind == 'cell' else solid_bbox(im)
+        bb = solid_bbox(im)
         if not bb:
             print(f'  {slot}: 비어 있는 칸이라 건너뛰었어요.')
             continue
-        p = a.pad
-        crop = im.crop((max(0, bb[0] - p), max(0, bb[1] - p), min(im.width, bb[2] + p), min(im.height, bb[3] + p)))
-        crop = fit(crop)
+        figs[slot] = (kind, im.crop(bb))
+    if 'idle' not in figs:
+        sys.exit('기본(idle) 그림이 비어 있어요.')
+    cell_h = [f.height for k, f in figs.values() if k == 'cell']
+    ref_h = figs['idle'][1].height if figs['idle'][0] == 'cell' else (max(cell_h) if cell_h else figs['idle'][1].height)
+    for slot, (kind, f) in list(figs.items()):
+        if kind == 'file' and cell_h and f.height != ref_h:   # a separate picture is brought to the sheet's scale
+            figs[slot] = (kind, f.resize((max(1, round(f.width * ref_h / f.height)), ref_h), Image.LANCZOS))
+    H = max(f.height for _, f in figs.values()) + a.pad
+    for slot, (kind, f) in figs.items():
+        al = f.getchannel('A').load()
+        foot = [x for y in range(int(f.height * 0.86), f.height) for x in range(f.width) if al[x, y] >= SOLID]
+        ax = sorted(foot)[len(foot) // 2] if foot else f.width // 2
+        half = max(ax, f.width - ax) + a.pad
+        canvas = Image.new('RGBA', (half * 2, H), (0, 0, 0, 0))
+        canvas.alpha_composite(f, (half - ax, H - f.height))
+        canvas = fit(canvas)
         path = os.path.join(out_dir, f'{slot}.png')
-        crop.save(path, optimize=True)
-        print(f'  {slot}: {path}  ({crop.width}x{crop.height})')
+        canvas.save(path, optimize=True)
+        print(f'  {slot}: {path}  ({canvas.width}x{canvas.height})')
     for s in SLOTS:                     # a pose left out this time should not linger from an earlier run
-        if s not in frames:
+        if s not in figs:
             for ext in ('png', 'webp'):
                 old = os.path.join(out_dir, f'{s}.{ext}')
                 if os.path.exists(old):
                     print(f'  참고: 예전 {s}.{ext} 가 남아 있어요 (지우려면 직접 삭제).')
-    cfg = os.path.join(out_dir, 'art.json')
-    if a.facing == 'right':
-        with open(cfg, 'w', encoding='utf-8') as f:
-            json.dump({'facing': 'right'}, f)
-    elif os.path.exists(cfg):
-        os.remove(cfg)
+    # fill = how much of the shared height the standing figure uses, so the stage can size it like everyone else
+    cfg = {'facing': a.facing, 'fill': round(figs['idle'][1].height / H, 3)}
+    with open(os.path.join(out_dir, 'art.json'), 'w', encoding='utf-8') as f:
+        json.dump(cfg, f)
     print(f'완료: {out_dir}\nBattleTale 캐릭터 카드의 "전투 일러"에서 [다시 찾기]를 누르거나 페이지를 새로고침하면 보여요.')
 
 

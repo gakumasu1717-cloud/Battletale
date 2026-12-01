@@ -149,7 +149,7 @@ const typeRule = profile => {
   · Each skill's "element": ${profile.typeSystem === 'pokemon' ? `one of the 18 Pokémon types (${pokeEl}; untyped = 노말)` : `one of this world's elements (${worldEl}), or "none" for plain physical attacks`}.`;
 };
 
-export function sheetMessages({ profile, lore, persona, personaName, statFields, scene, extra, npc = false, keepSkills = '', tier = '', statedRank = '', current = null, instruction = '', feedback = '', previous = null, roster = '', card = '', own = '', brief = '', story = '', maxSkills = 6 }) {
+export function sheetMessages({ profile, lore, persona, personaName, statFields, scene, extra, npc = false, keepSkills = '', tier = '', statedRank = '', current = null, instruction = '', feedback = '', previous = null, roster = '', card = '', own = '', brief = '', story = '', maxSkills = 6, codeKit = false }) {
   const skillCap = Math.max(6, Math.min(12, Number(maxSkills) || 6));
   const system = `You build combat character sheets for a turn-based engine, faithful to a roleplay world's rules and its power ranks. You are strict about balance in both directions: you neither inflate nor shrink anyone. What the character's description and the lorebook say about them is canon. Output only JSON.`;
   const who = npc ? `the character "${personaName}"` : `the player character "${personaName}" ({{user}})`;
@@ -168,7 +168,7 @@ ${!npc ? '- CRITICAL FOR {{user}}: If the Player persona above explicitly states
 - If the status window lists skills, turn each into a skill entry with fitting mechanics (keep its name).
 ${typeRule(profile)}
 ${FAIRNESS}
-${SKILL_GUIDE.replace('${maxSkills}', skillCap)}`;
+${SKILL_GUIDE.replace('${maxSkills}', skillCap)}${codeKit ? codedKitPart(profile) : ''}`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 
@@ -652,19 +652,42 @@ export function panelWaitPrompt(b, profile, opts = {}) {
   ].join('\n');
 }
 
+/** The sandbox rules, for prompts that code a kit (the sheet builder when it writes the code itself). */
+export function sandboxApiText(profile) {
+  const base = passiveMessages({ profile, sheet: { name: '-', stats: {}, skills: [] } })[1].content;
+  return base.slice(base.indexOf('## Sandbox API'), base.indexOf('## Output'));
+}
+const SKILL_FX_NOTES = `## Skill effects
+A skill effect runs ONLY while that skill is used. Hooks: 'onUse' (once, after the skill resolves; ctx.target = first target) for any skill, 'beforeAttack' / 'afterAttack' (each hit, ctx.firstHit) for damaging skills. The skill's own listed effect already happens — add a twist, not raw power.
+The passive and the skill effects share ctx.mem, so a skill can feed or spend the passive's stacks (e.g. the passive grants a stack on fire hits, the finisher consumes them for a bonus).
+All of a character's code shares the per-turn caps, so keep each piece small.`;
+/** Appended to the sheet prompt when the kit is coded in the same call. */
+function codedKitPart(profile) {
+  return `
+
+## Coded kit — design it WITH the sheet (the engine runs this code)
+Decide the signature passive FIRST, then build the skills so they play into it (feed its stacks or condition, exploit it, pay it off), and code it all here.
+Write "kit" in this shape instead of the one-line version above:
+"kit": {"passive": {"name": "짧은 이름", "desc": "한국어 1-2문장", "code": "JS"}, "skills": [{"skill": "<exact name of one of your skills>", "name": "짧은 이름", "desc": "한국어 1문장", "code": "JS using only onUse / beforeAttack / afterAttack"}]}   // up to 2 skills, signature ones only
+${sandboxApiText(profile)}
+${SKILL_FX_NOTES}`;
+}
+
 /* ====================== Aux model: coding a character's whole kit ====================== */
 /** One call: the signature passive and up to 2 skill effects, implementing the sheet builder's design notes. */
 export function kitMessages({ profile, sheet, kit = {}, concept = '', brief = '', feedback = '', prevError = '' }) {
   const base = passiveMessages({ profile, sheet, concept, brief })[1].content;
   const api = base.slice(base.indexOf('## Sandbox API'), base.indexOf('## Output'));
-  const twists = Object.entries(kit?.twists ?? {}).filter(([n]) => (sheet.skills ?? []).some(k => k.name === n));
+  const twistMap = kit?.twists ?? Object.fromEntries((Array.isArray(kit?.skills) ? kit.skills : []).map(x => [x?.skill, `${x?.name ?? ''}: ${x?.desc ?? ''}`]));
+  const twists = Object.entries(twistMap).filter(([n]) => (sheet.skills ?? []).some(k => k.name === n));
+  const passiveIdea = typeof kit?.passive === 'object' && kit.passive ? `${kit.passive.name ?? ''}: ${kit.passive.desc ?? ''}` : kit?.passive;
   const system = 'You code the combat kit of one turn-based RPG character in a restricted JavaScript sandbox: ONE signature passive plus extra effects for up to 2 of their skills, designed together so they work as one plan. Output ONLY one JSON object. No markdown, no commentary.';
   const user = `## Character
 ${sheetText(sheet, profile)}
 Elements: ${(sheet.elements ?? []).join(', ') || 'none'} | Threat: ${sheet.threat ?? 'normal'} | Archetype: ${sheet.archetype ?? '-'}
 ${concept ? `Concept / bio: ${String(concept).slice(0, 800)}\n` : ''}${brief ? `\n## World\n${String(brief).slice(0, 600)}\n` : ''}
 ## Design notes from the sheet builder (implement these)
-Passive: ${kit?.passive || '(none given — design one from who they are and their skills)'}
+Passive: ${passiveIdea || '(none given — design one from who they are and their skills)'}
 ${twists.length ? twists.map(([n, t]) => `Skill "${n}": ${t}`).join('\n') : 'Skill twists: (none given — pick up to 2 signature skills that fit the passive, or none)'}
 ${feedback ? `\n## The user's feedback (follow it; balance caps still apply)\n${feedback}\n` : ''}${prevError ? `\n## Previous attempt failed — FIX THIS\n${prevError}\n` : ''}
 ${api}

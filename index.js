@@ -6,7 +6,7 @@ import { auxReady, callAux, auxJson, listModels, gatherLore, matchLore, personEn
 import {
   stateOf, profileOf, ensureProfile, ensurePlayer, forgeSpec, beginBattle, syncHistory, playUserMessage,
   stopBattle, applyChanges, syncFromStatus, promptFor, msgKey, stampId, switchMode, storeTiming, modeOf, MODES,
-  playLocal, setupChat, resolveRegistered, registerCharacter, codeKit, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
+  playLocal, setupChat, resolveRegistered, registerCharacter, codeKit, kitInSheet, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
   claimLoot, restAfterBattle, resolveEnabled,
 } from './src/game.js';
 import { sheetMessages, castMessages, stateMessages, briefText, passiveMessages } from './src/prompts.js';
@@ -689,7 +689,7 @@ const panelApi = {
       const names = [name, ...String(aliases ?? '').split(',')].map(x => x.trim()).filter(Boolean);
       const seen = mentions(ctx().chat, names, { strip: stripBlocks, lookback: Math.max(10, Number(settings().castScene) || 20) * 3 });
       const maxSkills = requestedSkillCap([concept, instruction].join('\n'), { current });
-      const raw = await deps().auxJson(sheetMessages({ profile, own: lore, persona: concept, personaName: name, npc: true, tier, current, instruction, roster: rosterBrief(name), card: characterText(), story: seen, brief: briefText(s.brief), maxSkills, feedback, previous: feedback && prev ? rosterSheet(s, prev) : null }), { maxTokens: 2400 });
+      const raw = await deps().auxJson(sheetMessages({ profile, own: lore, persona: concept, personaName: name, npc: true, tier, current, instruction, roster: rosterBrief(name), card: characterText(), story: seen, brief: briefText(s.brief), maxSkills, feedback, previous: feedback && prev ? rosterSheet(s, prev) : null, codeKit: kitInSheet(deps()) && !instruction }), { maxTokens: kitInSheet(deps()) && !instruction ? 5200 : 2400 });
       if (raw.__truncated) toast('보조모델 답이 중간에 잘렸어요. 받은 부분까지만 반영했어요 (설정의 최대 응답 토큰을 늘려보세요).', 'warning');
       Object.assign(raw, { name, desc: raw.desc || concept.slice(0, 200) });
       if (tier) raw.tier = tier;
@@ -1351,7 +1351,7 @@ async function setSpriteImage(target, slot, dataUrl, smallUrl = dataUrl) {
   return setSprite(target, cur => ({ ...cur, [slot]: path ?? dataUrl }));
 }
 /** Register several poses at once (from a multi-file / folder pick). */
-async function setSpriteFiles(target, items, facing = null) {
+async function setSpriteFiles(target, items, facing = null, fill = null) {
   const got = {};
   let inline = 0;
   for (const it of items) {
@@ -1362,7 +1362,7 @@ async function setSpriteFiles(target, items, facing = null) {
     if (src && src.length <= 700000) got[it.slot] = src;
   }
   if (!got.idle && !spritesOf(target)?.idle) return toast('기본 그림(idle)을 저장하지 못했어요.', 'warning');
-  await setSprite(target, cur => ({ ...cur, ...got, ...(facing ? { facing } : {}) }));
+  await setSprite(target, cur => ({ ...cur, ...got, ...(facing ? { facing } : {}), ...(fill ? { fill } : {}) }));
   toast(`전투 일러 ${Object.keys(got).length}장을 등록했어요${inline ? ' (서버에 못 올린 것은 설정 파일에 작게 저장)' : ''}.`, 'success');
 }
 /** Copy what the server folder has onto the sheet, so it stays with the character (renames included). */
@@ -1402,7 +1402,7 @@ async function probeArt(name) {
     for (const ext of ['png', 'webp']) { const u = await found(`${slot}.${ext}`); if (u) { out[slot] = u; break; } }
     if (slot === 'idle' && !out.idle) return null;
   }
-  try { const r = await fetch(dir + 'art.json', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); if (j?.facing === 'right') out.facing = 'right'; } } catch { /* optional */ }
+  try { const r = await fetch(dir + 'art.json', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); if (j?.facing === 'right') out.facing = 'right'; if (j?.fill) out.fill = j.fill; } } catch { /* optional */ }
   return safeSprites(out);
 }
 function folderArt(name) {
