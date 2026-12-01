@@ -124,6 +124,10 @@ def split_wide(px, x0, x1, y0, y1):
 
 
 def cell_box(spec, cols, rows, w, h, auto=None):
+    m = re.fullmatch(r'\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*', str(spec))
+    if m:                                  # an exact area: x0,y0,x1,y1 in sheet pixels
+        x0, y0, x1, y1 = (int(v) for v in m.groups())
+        return (max(0, min(x0, x1)), max(0, min(y0, y1)), min(w, max(x0, x1)), min(h, max(y0, y1)))
     if auto is not None:
         spec = str(spec).strip()
         if not spec.isdigit() or not (1 <= int(spec) <= len(auto)):
@@ -176,7 +180,7 @@ def main():
     ap.add_argument('--grid', default='auto', help='auto(그림마다 자동으로 찾기, 기본) 또는 열x행, 예: 6x3')
     ap.add_argument('--preview', action='store_true', help='칸 번호를 그린 미리보기만 만들기')
     for s in SLOTS:
-        ap.add_argument(f'--{s}', default=None, help='칸 번호(1, r2c3) 또는 그림 파일')
+        ap.add_argument(f'--{s}', default=None, help='번호(미리보기), 영역 x0,y0,x1,y1(시트 픽셀), 또는 그림 파일')
     ap.add_argument('--name', help='캐릭터 이름 (BattleTale 시트·도감에 적힌 이름 그대로)')
     ap.add_argument('--out', help='출력 폴더 (…/user/images/BattleTale)')
     ap.add_argument('--st', help='SillyTavern 폴더 (출력 폴더를 대신 찾아줌)')
@@ -223,7 +227,7 @@ def main():
             auto = auto_cells(sheet) if not cols else None
         box = cell_box(spec, cols, rows, *sheet.size, auto=auto)
         if not box:
-            sys.exit(f'--{slot} {spec}: 미리보기(--preview)에 나온 번호여야 해요.')
+            sys.exit(f'--{slot} {spec}: 미리보기(--preview)에 나온 번호나 x0,y0,x1,y1 영역이어야 해요.')
         frames[slot] = ('cell', sheet.crop(box))
 
     # Tight figure per pose, then every pose goes on a canvas of one shared height, standing on the bottom edge
