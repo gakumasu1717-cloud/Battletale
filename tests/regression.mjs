@@ -1337,7 +1337,7 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
   const list = G.importedEntries(file);
   assert.equal(list.length, 1);
   assert.equal(list[0].concept.length, 400);
-  assert.equal(list[0].role, 'bossscript');
+  assert.equal(list[0].role, undefined, 'no fixed part is kept');
   assert.equal(list[0].sheet.portrait, undefined, 'only data:image / https pictures are imported');
   assert.equal(list[0].sheet.codexId, undefined); assert.equal(list[0].sheet.side, undefined);
   const PV = await import(here + 'passive.js');
@@ -1990,6 +1990,17 @@ const won = (s, id = 'b1', marks = { comeback: 1 }) => GR.bookBattle(s, s.profil
   z.player.awakenings = GR.normalizeAwakenings([{ name: 'a', type: 'trait', gain: { dmg: 5 } }]);
   await G.ensurePlayer(z, { ...deps, persona: () => ({ name: '한결', text: '검사' }) }, { force: true });
   assert.equal(GR.growthOf(z).points, 2); assert.equal(z.player.awakenings.length, 1, 'awakenings survive a rebuild');
+});
+
+/* 89 */ await test('도감 캐릭터에는 보스·라이벌·동료 같은 고정 역할이 없다 (예전에 저장된 것도)', () => {
+  const s = G.stateOf({}); s.profile = PROFILE;
+  const book = {}; const d = { ...deps, codex: G.codexBook(() => book) };
+  const e = G.registerCharacter(s, d, { name: '모르간', tier: 'C', role: 'boss', threat: 'boss', stats: { STR: 60 }, skills: ['베기: 물리 60'] }, { side: 'enemy' });
+  assert.equal(e.sheet.threat, 'normal'); assert.ok(e.sheet.maxHp <= 800, 'no boss HP');
+  const old = { ...e.sheet, threat: 'boss', codexId: e.id };
+  const b = E.createBattle({ party: [hero()], enemies: [old, C.normalizeSheet({ name: '거대 괴수', tier: 'C', threat: 'boss', skills: ['물기: 물리 60'] }, PROFILE, { side: 'enemy' })], profile: PROFILE, seed: 'role' });
+  assert.equal(b.fighters.find(f => f.name === '모르간').threat, 'normal');
+  assert.equal(b.fighters.find(f => f.name === '거대 괴수').threat, 'boss', 'an unnamed monster may still be one');
 });
 
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);

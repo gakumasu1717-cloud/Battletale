@@ -227,17 +227,17 @@ ${history || '(no messages yet)'}
 ${existing.length ? existing.join('\n') : '(none)'}
 
 ## Task
-Find ${includePlayer ? 'the player and ' : ''}up to ${limit} other named characters who are likely to fight with or against {{user}}: companions, rivals, recurring enemies, bosses — the most important first. Skip background extras and anyone already registered.
+Find ${includePlayer ? 'the player and ' : ''}up to ${limit} other named characters who may fight with or against {{user}} — the most important first. Do not cast them in a part (ally, rival, enemy, boss): who stands where is decided by the story later. Skip background extras and anyone already registered.
 For EACH of them write a complete combat sheet right away (they are registered directly; the user can reroll or delete any of them afterwards).
 Answer with ONE JSON object:
 {"more": true/false (are there more important characters left after these?), "characters": [
-  {"role": "player|companion|rival|enemy|boss|npc", "aliases": ["other names"],
+  {"isPlayer": false, "aliases": ["other names"],
    "concept": "2-3 sentences in the story's language: fighting style, weapon/element, notable techniques actually shown or stated",
    "why": "one short line: where they matter",
    ...<sheet fields>}
 ]}
 <sheet> = ${SHEET_SCHEMA}
-${includePlayer ? '- The player entry comes first with role "player".' : '- The player is already done; do not list them.'}
+${includePlayer ? '- The player entry comes first with "isPlayer": true.' : '- The player is already done; do not list them.'}
 - "name" is the exact name used in the story. Write "tierReason" before "tier" for every character.
 - Keep sheets compact: 2-6 skills each (fit each character's complexity and rank), short descs.
 ${typeRule(profile)}
@@ -364,8 +364,8 @@ Read the latest scene and decide who is actually fighting right now. Answer with
 2. Generic mob / unnamed soldier / wild monster / minor extra → <mookSheet>:
    ${mookSchema}
    (Use "count": 2..5 for identical mobs instead of repeating entries. Give 2-4 fitting skills; basic attack is automatic.)
-3. Unregistered IMPORTANT NAMED character (named rival, named boss, recurring NPC, named companion who matters to the story and is NOT in the codex list above) → <majorRef>:
-   {"kind": "major", "name": "<exact name>", "aliases": ["other names/titles"], "threat": "normal|elite|boss", "row": "front|back", "intel": 1|2, "style": "aggressive|defensive|tricky|balanced|berserker", "concept": "1-2 sentences: what the scene shows about their role, weapons, powers and apparent strength"}
+3. Unregistered IMPORTANT NAMED character (anyone with a name who matters to the story and is NOT in the codex list above) → <majorRef>:
+   {"kind": "major", "name": "<exact name>", "aliases": ["other names/titles"], "row": "front|back", "intel": 1|2, "style": "aggressive|defensive|tricky|balanced|berserker", "concept": "1-2 sentences: what the scene shows about their weapons, powers and apparent strength"}
    (Do NOT invent full stats/skills for "major" — the engine will look up their lorebook entry and register them into the codex next!)
 
 ## Modes

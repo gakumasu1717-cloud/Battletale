@@ -29,6 +29,8 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
   const add = (sheet, side, persistent) => {
     const f = clone(sheet);
     delete f.sprites; // stage art is looked up by the panel, never copied into the saved battle
+    // Registered characters have no fixed part to play: friend today, foe tomorrow, under the same rules either way.
+    if (f.codexId) f.threat = 'normal';
     if (f.awakenings) f.awakenings = normalizeAwakenings(f.awakenings);
     f.side = side;
     f.persistent = !!persistent;
@@ -1411,7 +1413,7 @@ function improvise(b, f, a, rng, ev) {
   if (kind === 'yield' && target) {
     const hpRate = target.hp / target.maxHp;
     if (target.threat === 'boss') { if (hpRate > 0.3) blocked = 'bossYield'; else diff = 'extreme'; }
-    else if (target.threat === 'elite' && ['trivial', 'easy', 'normal'].includes(diff)) diff = 'hard';
+    else if ((target.threat === 'elite' || target.codexId) && ['trivial', 'easy', 'normal'].includes(diff)) diff = 'hard';
     if (!blocked && hpRate > 0.75 && ['trivial', 'easy'].includes(diff)) diff = 'normal';
   }
   if (kind === 'escape' && !b.flee) diff = 'impossible';
@@ -1478,7 +1480,7 @@ function capStages(stages, cap, sign) {
 /** When the leader falls, rank-and-file may break and run. */
 function morale(b, rng, ev) {
   const enemies = b.fighters.filter(f => f.side === 'enemy');
-  const leaders = enemies.filter(f => ['boss', 'elite'].includes(f.threat));
+  const leaders = enemies.filter(f => ['boss', 'elite'].includes(f.threat) || f.codexId);
   if (!leaders.length || leaders.some(active) || b.moraleBroken) return;
   const rest = enemies.filter(f => active(f) && f.threat === 'minion');
   if (!rest.length) return;
@@ -1668,7 +1670,8 @@ export function aiChoose(b, f, rng, attackName = '기본 공격') {
     if (s && ['buff', 'debuff', 'heal', 'revive', 'cleanse'].includes(s.kind) && planned.some(it => it.skill === s.name)) o.score *= 0.2;
   }
   options.sort((x, y) => y.score - x.score);
-  const sharp = brutal ? 1 : hard ? (f.threat === 'boss' || f.threat === 'elite' ? 0.95 : 0.85) : (f.threat === 'boss' || f.threat === 'elite' ? 0.8 : 0.55);
+  const major = f.threat === 'boss' || f.threat === 'elite' || !!f.codexId;
+  const sharp = brutal ? 1 : hard ? (major ? 0.95 : 0.85) : (major ? 0.8 : 0.55);
   const top = options[0];
   const near = options.filter(o => o.score >= top.score - Math.abs(top.score) * 0.3);
   const pick = rng.chance(sharp) || near.length < 2 ? top : rng.pick(near) ?? top;

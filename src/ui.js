@@ -1372,7 +1372,6 @@ function codexTab(s) {
   const p = profileOf(s);
   const list = api.codex();
   if (editing?.startsWith('codex:')) return codexEditor(s, p, editing.slice(6), list);
-  const ROLE = { player: '나', companion: '동료', rival: '라이벌', enemy: '적', boss: '보스', npc: 'NPC' };
   const fresh = new Set(api.ui.castFresh ?? []);
   const busy = api.busy();
   const freshPlayer = fresh.has('player') && s.player ? `<div class="bt-section cx-fresh"><div class="bt-note">신규 시트: <b>${h(s.player.name)}</b> [${h(s.player.tier || '?')}] — 캐릭터 탭에서 확인·리롤</div></div>` : '';
@@ -1386,7 +1385,7 @@ function codexTab(s) {
       const sh = api.rosterOf(e);
       const grown = api.hasRoster(e);
       const isNew = fresh.has(e.id);
-      return `<div class="bt-skillrow cx-row ${isNew ? 'cx-new' : ''}"><div class="bt-click cx-main" data-act="codex-open" data-v="${h(e.id)}">${isNew ? '<span class="cx-badge">NEW</span> ' : ''}<b>${h(e.name)}</b>${e.role ? ` <span class="cx-role">${ROLE[e.role] ?? h(e.role)}</span>` : ''} <small>[${h(sh.tier || '?')}] ${typesFor(sh, p.typeSystem).map(x => h(typeName(x, p.typeSystem))).join('/')} · 스킬 ${sh.skills.length}${e.locked ? ' · 잠금' : ''}${grown ? ' · 성장' : ''}${s.companions.some(c => c.codexId === e.id) ? ' · 동행' : ''}</small>${isNew && e.why ? `<div class="bt-note">${h(e.why)}</div>` : ''}</div>
+      return `<div class="bt-skillrow cx-row ${isNew ? 'cx-new' : ''}"><div class="bt-click cx-main" data-act="codex-open" data-v="${h(e.id)}">${isNew ? '<span class="cx-badge">NEW</span> ' : ''}<b>${h(e.name)}</b> <small>[${h(sh.tier || '?')}] ${typesFor(sh, p.typeSystem).map(x => h(typeName(x, p.typeSystem))).join('/')} · 스킬 ${sh.skills.length}${e.locked ? ' · 잠금' : ''}${grown ? ' · 성장' : ''}${s.companions.some(c => c.codexId === e.id) ? ' · 동행' : ''}</small>${isNew && e.why ? `<div class="bt-note">${h(e.why)}</div>` : ''}</div>
         <span class="cx-quick"><button class="menu_button" data-act="codex-reroll" data-v="${h(e.id)}" title="설명으로 다시 생성 (등급도 다시 판단)" ${busy || e.locked ? 'disabled' : ''}>리롤</button><button class="menu_button" data-act="codex-archive" data-v="${h(e.id)}" data-on="1" title="보관함으로 옮기기 (전투·프롬프트에서 빠지고, 언제든 되돌릴 수 있어요)">보관</button></span></div>`;
     }).join('') : '<div class="bt-empty">아직 등록된 캐릭터가 없어요.</div>'}</div>${archiveList(p)}`;
 }
@@ -1418,7 +1417,6 @@ function codexEditor(s, p, id, list) {
   const sh = entry ? api.rosterOf(entry) : null;
   const grown = entry && api.hasRoster(entry);
   const busy = api.busy();
-  const ROLE = { player: '나', companion: '동료', rival: '라이벌', enemy: '적', boss: '보스', npc: 'NPC' };
   const mode = !entry ? 'new' : ['edit', 'ai'].includes(api.ui.cxMode) ? api.ui.cxMode : 'view';
   const back = `<div class="bt-section"><button class="menu_button" data-act="codex-back">← 목록</button></div>`;
   const tierSel = (fixedLabel = 'AI가 세계관 보고 판단') => `<label>등급<select id="bt-cx-tier" class="text_pole"><option value="">${fixedLabel}</option>${p.tiers.map(t => `<option value="${h(t.name)}" ${sh?.tier === t.name && mode !== 'ai' ? 'selected' : ''} title="${h(t.desc ?? '')}">${h(t.name)}</option>`).join('')}</select></label>`;
@@ -1431,7 +1429,7 @@ function codexEditor(s, p, id, list) {
     return `${back}<div class="bt-section pc-form"><div class="bt-sub">새 캐릭터</div>${idFields}${descBox}
       <div class="bt-row bt-wrap"><button class="menu_button bt-send" data-act="codex-gen" data-v="" ${busy ? 'disabled' : ''}>AI로 생성해서 등록</button></div></div>`;
   }
-  const sub = [entry.role ? ROLE[entry.role] ?? h(entry.role) : '', entry.locked ? '잠금' : '', grown ? '이 채팅에서 성장' : '', s.companions.some(c => c.codexId === entry.id) ? '같이 다님' : ''].filter(Boolean).join(' · ');
+  const sub = [entry.locked ? '잠금' : '', grown ? '이 채팅에서 성장' : '', s.companions.some(c => c.codexId === entry.id) ? '같이 다님' : ''].filter(Boolean).join(' · ');
   const card = profileCard(sh, p, { target: `codex:${entry.id}`, sub, btns: modeBtns(mode, 'cx', { busy }), current: !!grown });
   // AI actions read name/shape/aliases from the page: keep them as hidden fields when the form is closed.
   const hidden = `<input type="hidden" id="bt-cx-name" value="${h(sh.name)}"><input type="hidden" id="bt-cx-shape" value="${h(sh.shape ?? '')}"><input type="hidden" id="bt-cx-alias" value="${h((sh.aliases ?? []).join(', '))}">`;

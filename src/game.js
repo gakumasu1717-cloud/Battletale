@@ -416,7 +416,7 @@ export function codexBook(book, saveSettings = () => {}) {
 }
 
 
-/** Parse an exported dex file into plain { name, concept, role, archived, sheet } items (throws on anything else). */
+/** Parse an exported dex file into plain { name, concept, archived, sheet } items (throws on anything else). */
 export function importedEntries(text) {
   if (String(text ?? '').length > 6_000_000) throw new Error('파일이 너무 커요.');
   let j;
@@ -433,7 +433,7 @@ export function importedEntries(text) {
     for (const k of ['codexId', 'side', 'id', '__proto__', 'constructor']) delete sheet[k];
     if (okPic(sheet.portrait)) sheet.portrait = { src: sheet.portrait.src, pixel: !!sheet.portrait.pixel }; else delete sheet.portrait;
     const spr = safeSprites(sheet.sprites); if (spr) sheet.sprites = spr; else delete sheet.sprites;
-    out.push({ name, concept: String(e.concept ?? '').slice(0, 400), role: String(e.role ?? '').replace(/[^a-z]/gi, '').slice(0, 12), archived: !!e.archived, sheet });
+    out.push({ name, concept: String(e.concept ?? '').slice(0, 400), archived: !!e.archived, sheet });
   }
   if (!out.length) throw new Error('불러올 캐릭터가 없어요.');
   return out;
@@ -466,9 +466,9 @@ export function rosterSheet(s, entry) {
 
 export function registerCharacter(s, deps, raw, { side = 'enemy', locked = false, maxSkills = 6 } = {}) {
   const profile = profileOf(s);
-  const sheet = normalizeSheet(raw, profile, { side, seed: raw.name });
+  const sheet = normalizeSheet({ ...raw, threat: 'normal' }, profile, { side, seed: raw.name });
   if (raw.tierReason) deps.trace?.('balance', `등급 판단 · ${sheet.name} → ${sheet.tier || '?'}`, String(raw.tierReason));
-  const { notes } = auditSheet(sheet, profile, { clampStats: true, bonusTier: sheet.threat === 'boss' ? 1 : 0, maxSkills });
+  const { notes } = auditSheet(sheet, profile, { clampStats: true, maxSkills });
   if (notes.length) { deps.toast?.(`${sheet.name} 밸런스 조정: ${notes.slice(0, 3).join(' · ')}${notes.length > 3 ? ` 외 ${notes.length - 3}건` : ''}`, 'info'); deps.trace?.('balance', `밸런스 조정 · ${sheet.name}`, notes.join('\n')); }
   const existing = codexFind(deps, sheet.name);
   const entry = { id: existing?.id ?? `c${uid()}`, name: sheet.name, sheet: { ...stripRuntime(sheet), side: undefined, codexId: undefined }, locked: existing?.locked ?? locked, updated: Date.now() };
@@ -678,7 +678,7 @@ export async function forgeSpec(s, deps, { hint = '' } = {}) {
       ...(deps.codex?.list() ?? []).slice(0, 50).map(e => {
         const sh = rosterSheet(s, e);
         const als = aliasesOf(e);
-        return `- ${e.name}${als.length ? ` (${als.slice(0, 2).join(', ')})` : ''}${sh.tier ? ` [${sh.tier}]` : ''}${e.role ? ` · ${e.role}` : ''}${travelling.has(e.id) ? ' · travelling with {{user}}' : ''}${sh.hp <= 0 ? ' · knocked out' : ''}`;
+        return `- ${e.name}${als.length ? ` (${als.slice(0, 2).join(', ')})` : ''}${sh.tier ? ` [${sh.tier}]` : ''}${travelling.has(e.id) ? ' · travelling with {{user}}' : ''}${sh.hp <= 0 ? ' · knocked out' : ''}`;
       }),
       ...s.companions.filter(c => !c.codexId).map(c => `- ${c.name}${c.tier ? ` [${c.tier}]` : ''} · travelling with {{user}}`),
     ].join('\n');
@@ -723,7 +723,8 @@ export async function forgeSpec(s, deps, { hint = '' } = {}) {
             ...raw,
             name: raw.name || name,
             aliases: [...new Set([...(Array.isArray(raw.aliases) ? raw.aliases : []), ...aliases])],
-            threat: item.threat ?? raw.threat ?? (side === 'enemy' ? 'elite' : 'normal'),
+            // Not registered: a named foe still fights as a major enemy for this one battle.
+            threat: settings.autoRegister === false && side === 'enemy' ? 'elite' : 'normal',
             style: item.style ?? raw.style,
             row: item.row ?? raw.row,
             intel: item.intel ?? 2,

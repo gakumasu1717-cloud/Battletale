@@ -664,7 +664,7 @@ const panelApi = {
     const pick = id ? c.all().filter(e => e.id === id) : c.all();
     if (!pick.length) return toast('내보낼 캐릭터가 없어요.', 'warning');
     const data = { battletale: 1, type: 'codex', exportedAt: new Date().toISOString(),
-      entries: pick.map(e => ({ name: e.name, concept: e.concept ?? '', role: e.role ?? '', archived: !!e.archived, sheet: { ...clone(e.sheet), codexId: undefined } })) };
+      entries: pick.map(e => ({ name: e.name, concept: e.concept ?? '', archived: !!e.archived, sheet: { ...clone(e.sheet), codexId: undefined } })) };
     const file = `battletale-${(id ? pick[0].name : 'dex').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'dex'}.json`;
     try {
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
@@ -690,7 +690,7 @@ const panelApi = {
       const old = c.all().find(e => e.name === sheet.name);
       const id = old?.id ?? `c${Math.random().toString(36).slice(2, 10)}`;
       sheet.codexId = id;
-      c.put({ ...(old ?? {}), id, name: sheet.name, sheet, concept: it.concept || old?.concept || '', role: it.role || old?.role || 'npc', updated: Date.now(), ...(it.archived && !old ? { archived: Date.now() } : {}) });
+      c.put({ ...(old ?? {}), id, name: sheet.name, sheet, concept: it.concept || old?.concept || '', updated: Date.now(), ...(it.archived && !old ? { archived: Date.now() } : {}) });
       if (old) { replaced++; if (s.roster?.[id]) delete s.roster[id]; } else added++;
     }
     await saveState(); afterChange();
@@ -754,11 +754,12 @@ const panelApi = {
       toast(`인물을 찾아 바로 시트까지 만드는 중… (최대 ${limit}명${includePlayer ? ' + 나' : ''})`);
       const r = await deps().auxJson(castMessages({ profile, personaName: persona.name, persona: persona.text, character: characterText(), lore, history, existing: existing ? existing.split('\n') : [], limit, includePlayer, brief: briefText(s.brief) }), { maxTokens: 9000 });
       const known = new Set((deps().codex.all?.() ?? deps().codex.list()).flatMap(e => [e.name, ...(Array.isArray(e.sheet?.aliases) ? e.sheet.aliases : [])]).map(x => String(x).trim()));
-      const list = (Array.isArray(r?.characters) ? r.characters : []).filter(c => c?.name && !known.has(String(c.name).trim()) && (includePlayer || c.role !== 'player')).slice(0, limit + (includePlayer ? 1 : 0));
+      const isMe = c => c?.isPlayer === true || c?.role === 'player';
+      const list = (Array.isArray(r?.characters) ? r.characters : []).filter(c => c?.name && !known.has(String(c.name).trim()) && (includePlayer || !isMe(c))).slice(0, limit + (includePlayer ? 1 : 0));
       const fresh = [];
       for (const c of list) {
         const concept = String(c.concept ?? '').slice(0, 400);
-        if (c.role === 'player') {
+        if (isMe(c)) {
           s.playerConcept = s.playerConcept || concept;
           applyPlayerSheet(s, deps(), { ...c, desc: c.desc || concept.slice(0, 200) });
           fresh.push('player');
@@ -767,7 +768,7 @@ const panelApi = {
         const raw = { ...c, name: String(c.name).slice(0, 40), desc: c.desc || concept.slice(0, 200), aliases: Array.isArray(c.aliases) ? c.aliases.map(String).slice(0, 4) : [] };
         if (!raw.skills?.length) { raw.skills = []; }   // a bare entry still registers; reroll fills it
         const e = registerCharacter(s, deps(), raw, { side: 'enemy' });
-        deps().codex.put({ ...e, concept, role: String(c.role ?? 'npc'), why: String(c.why ?? '').slice(0, 120) });
+        deps().codex.put({ ...e, concept, why: String(c.why ?? '').slice(0, 120) });
         fresh.push(e.id);
       }
       ui.castFresh = fresh;
@@ -809,6 +810,7 @@ const panelApi = {
       }), { maxTokens: 2400 });
       if (!raw || typeof raw !== 'object') throw new Error('응답이 비어 있음');
       const next = normalizeSheet({ ...raw, name: e.name, aliases: sh.aliases ?? raw.aliases }, profile, { side: e.side ?? 'enemy', seed: e.name });
+      next.threat = 'normal';
       deps().codex.put({ ...e, sheet: next, updatedAt: Date.now() });
       if (s.roster?.[e.id]) s.roster[e.id] = { ...s.roster[e.id], hp: Math.min(s.roster[e.id].hp ?? next.maxHp, next.maxHp), maxHp: next.maxHp, sp: Math.min(s.roster[e.id].sp ?? next.maxSp, next.maxSp), maxSp: next.maxSp, tier: next.tier, stats: clone(next.stats), skills: clone(next.skills), lines: clone(next.lines) };
       toast(`"${e.name}" 최신 대화 반영 완료!`, 'success');
