@@ -1,6 +1,7 @@
 // Rule data: status effects, word aliases, the default rule profile, and
 // normalizers that turn loose LLM/user data into strict engine shapes.
 import { norm, num, clamp, makeRng, hashStr, evalExpr, clone } from './util.js';
+import { normalizeKeywords, normalizeSkillKw, kwToken, fitKeywords } from './keywords.js';
 
 /* ---------- Status effects (engine-owned, deterministic) ---------- */
 // clearOnSwitch: true = 휘발성 상태이상(교체 시 해제), false = 지속 상태이상(교체해도 유지).
@@ -358,6 +359,8 @@ function buildProfile(raw) {
     hpPerStat: p.hpPerStat ? clamp(num(p.hpPerStat, 0), 2, 80) : null,
     elements: Array.isArray(p.elements) ? p.elements.map(String) : [...DEFAULT_PROFILE.elements],
     notes: String(p.notes ?? ''),
+    // Shared stacks of this world (src/keywords.js); empty until they are made.
+    keywords: normalizeKeywords(p.keywords),
     // World element → swatch name (or #hex): the colour this world gives each element.
     colors: p.colors && typeof p.colors === 'object' ? Object.fromEntries(Object.entries(p.colors).slice(0, 30).map(([k, v]) => [elementId(k), plain(v, 12)]).filter(([k, v]) => k && k !== 'none' && v)) : {},
     pokeMap: p.pokeMap && typeof p.pokeMap === 'object' ? Object.fromEntries(Object.entries(p.pokeMap).slice(0, 24).map(([k, v]) => [plain(k, 20), plain(v, 12)])) : {},
@@ -490,9 +493,12 @@ export function parseSkillLine(line, { prefersMagic = false } = {}) {
   // Coefficients token: 계수=pow60+spd40@def (kept out of the parenthesised description).
   let coef = null;
   rest = rest.replace(/(?:계수|coef)\s*[=＝]\s*(\S+)/i, (_, v) => { coef = v.replace('@', '/'); return ' '; });
+  let kwTok = null;
+  rest = rest.replace(/키워드\s*[=＝]\s*([^\s:：]+[:：][^\s(（]+(?:[(（][^)）]*[)）])?(?:@나)?)/, (_, v) => { kwTok = v; return ' '; });
   rest = rest.replace(/[(（]([^)）]*)[)）]/g, (_, d) => { desc = d.trim(); return ' '; }).replace(/—\s*(.+)$/, (_, d) => { desc = desc || d.trim(); return ' '; });
   const out = { name };
   if (coef) out.scale = coef;
+  if (kwTok) out.kw = kwTok;
   let ctx = null;                   // 'self' | 'target' for stage tokens
   const stages = {}, selfStages = {};
   let heal = null, powerSeen = false;
@@ -584,6 +590,7 @@ export function skillLine(k, system = 'world') {
   if (k.element && !['none', 'physical'].includes(k.element)) parts.push(typeName(k.element, system));
   if (k.hits > 1) parts.push(`${k.hits}연타`);
   if (k.scale) parts.push(`계수=${Object.entries(k.scale.atk).map(([s, w]) => `${s}${Math.round(w * 100)}`).join('+')}@${k.scale.def}`);
+  if (k.kw) parts.push(`키워드=${kwToken(k.kw)}`);
   if (TARGET_SHORT[k.target] && !(k.kind === 'buff' && k.target === 'self')) parts.push(TARGET_SHORT[k.target]);
   if (k.priority) parts.push(`우선도${k.priority > 0 ? '+' : ''}${k.priority}`);
   if (k.acc && k.acc !== 95) parts.push(`명중${k.acc}`);
@@ -821,6 +828,8 @@ export function normalizeSkill(raw, { maxSp = 100, prefersMagic = false } = {}) 
   out.cost = s.cost != null && s.cost !== '' ? Math.max(Math.round(num(s.cost)), Math.round(auto * 0.9)) : auto;
   const sc = normalizeScale(s.scale ?? s.coef ?? s.coefficient ?? s['계수'], finalKind);
   if (sc) out.scale = sc;
+  const kw = normalizeSkillKw(s.kw ?? s.keyword);
+  if (kw) out.kw = kw;
   // An AI-coded extra effect that runs only when this skill is used (same sandbox as signature passives).
   const fx = safeCustomPassive(s.customFx);
   if (fx) out.customFx = fx;
@@ -1120,6 +1129,7 @@ export function auditSheet(sheet, profile, { bonusTier = 0, clampStats: clampIn 
     for (const f of ['status', 'stages', 'selfStages', 'drain', 'selfHeal']) delete k[f];
   }
   if (att.length >= 2 && att.filter(k => k.once).length > 1) for (const k of att.filter(x => x.once).slice(1)) { notes.push(`${k.name} 1회 제한 해제 (1회기는 하나만)`); delete k.once; cap(k, 'power', maxPow, '위력'); }
+  if (profile.keywords?.length) fitKeywords(sheet, profile.keywords);
   if (clampStats && tiers[idx]) {
     const t = tiers[idx];
     const [lo, hi] = t.stat ?? [0, Infinity];

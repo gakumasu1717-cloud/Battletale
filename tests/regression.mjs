@@ -406,7 +406,7 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
 
 /* 29 */ await test('기초 설정: 룰·상성표·세계관 요약을 한 번에 만들고 시트까지', async () => {
   const calls = [];
-  const fake = { ...deps, auxReady: () => true, persona: () => ({ name: '한결', text: '프로기오 등급의 화염 마도사. 기사단 소속 10년.' }),
+  const fake = { ...deps, settings: () => ({ ...SET, autoKeywords: false }), auxReady: () => true, persona: () => ({ name: '한결', text: '프로기오 등급의 화염 마도사. 기사단 소속 10년.' }),
     matchLore: async () => ({ text: '### 마력 등급\n인치오 < 프로기오 < 도미누스' }), mentions: () => '',
     auxJson: async msgs => {
       const u = msgs[1].content; calls.push(u);
@@ -1731,6 +1731,108 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
   assert.match(t.calls[1], /Previous attempt failed/);
   assert.equal(sh.customPassive?.desc, '베기마다 잔영이 남는다', 'the passive from the sheet call is kept');
   assert.equal(sh.skills.find(k => k.name === '보라 베기')?.customFx?.name, '검흔');
+});
+
+const KWX = await import(here + 'keywords.js');
+const kwProfile = kws => C.normalizeProfile({ ...PROFILE, keywords: kws });
+const kwBattle = (defs, mine, theirs = ['가만히: 강화']) => {
+  const p = kwProfile(defs);
+  const me = hero(); me.skills = mine.map(k => C.normalizeSkill({ acc: 100, cost: 0, ...k }, { maxSp: 200 }));
+  const foe = C.normalizeSheet({ name: '과녁', tier: 'C', hp: 9000, threat: 'elite', stats: { END: 50 }, skills: theirs }, p, { side: 'enemy' });
+  const b = E.createBattle({ party: [me], enemies: [foe], profile: p, seed: 'kw' });
+  const foeOf = x => x.fighters.find(f => f.side === 'enemy'), meOf = x => x.fighters.find(f => f.isPlayer);
+  const use = (x, skill) => E.resolveTurn(x, [{ actor: 'player', type: 'skill', skill, target: foeOf(x).id }]);
+  return { b, foeOf, meOf, use };
+};
+
+/* 76 */ await test('공용 키워드: 쌓기 → 가득 차면 터짐 · 소비는 위력으로 · 전투마다 같은 결과', () => {
+  const full = kwBattle([{ name: '잔상', holder: 'target', max: 3, at: 'full', burst: 'damage', amount: 10 }], [{ name: '베기', kind: 'physical', power: 20, kw: { name: '잔상', role: 'gain', n: 2 } }]);
+  let r = full.use(full.b, '베기');
+  assert.equal(E.kwCount(full.foeOf(r.battle), '잔상'), 2);
+  const again = full.use(full.b, '베기');
+  assert.deepEqual(again.events, r.events, 'same input, same result');
+  r = full.use(r.battle, '베기');
+  assert.ok(r.events.some(e => e.t === 'kwburst' && e.name === '잔상' && e.n === 3), 'goes off when full');
+  assert.equal(E.kwCount(full.foeOf(r.battle), '잔상'), 0);
+  const spend = kwBattle([{ name: '균열', holder: 'target', max: 4, at: 'spend', burst: 'none' }], [{ name: '금', kind: 'physical', power: 10, kw: '균열:생성3' }, { name: '결정타', kind: 'physical', power: 80, kw: '균열:소비(위력)' }]);
+  r = spend.use(spend.b, '금');
+  const sk = spend.meOf(r.battle).skills[1], foe = spend.foeOf(r.battle);
+  const boosted = E.rawDamage(r.battle, spend.meOf(r.battle), foe, sk, { rand: 1 });
+  const plainFoe = { ...foe, kw: {} };
+  assert.ok(boosted > E.rawDamage(r.battle, spend.meOf(r.battle), plainFoe, sk, { rand: 1 }) * 1.4);
+  r = spend.use(r.battle, '결정타');
+  assert.ok(r.events.some(e => e.t === 'kwspend' && e.n === 3));
+  assert.equal(E.kwCount(spend.foeOf(r.battle), '균열'), 0);
+});
+
+/* 77 */ await test('공용 키워드: 상대가 쌓은 것 되받기 · 자동 쌓기는 턴당 한 번 · 편집기 왕복 · 위험한 이름 차단', () => {
+  const st = kwBattle([{ name: '균열', holder: 'target', max: 4, at: 'spend', burst: 'none' }], [{ name: '되받기', kind: 'buff', target: 'self', kw: { name: '균열', role: 'spend', effect: 'heal', from: 'self' } }]);
+  const me = st.meOf(st.b); me.kw = { 균열: 3 }; me.hp = 200;
+  const r = st.use(st.b, '되받기');
+  assert.ok(r.events.some(e => e.t === 'kwspend' && e.steal), 'spending what the foe put on me');
+  assert.ok(r.events.some(e => e.t === 'heal' && e.who === me.name));
+  const auto = kwBattle([{ name: '투지', holder: 'self', on: 'hit', max: 6, at: 'spend' }], [{ name: '연타', kind: 'physical', power: 10, hits: 3, kw: { name: '투지', role: 'spend', effect: 'haste' } }, { name: '찌르기', kind: 'physical', power: 10, hits: 3 }]);
+  const r2 = auto.use(auto.b, '찌르기');
+  assert.equal(E.kwCount(auto.meOf(r2.battle), '투지'), 1, 'a 3-hit move builds it once a turn');
+  for (const kw of ['균열:생성2', '균열:소비(회복)', '균열:소비(위력)@나', '균열:증폭1']) {
+    const k = C.normalizeSkill({ name: '가나', kind: 'physical', power: 60, kw });
+    assert.deepEqual(C.normalizeSkill(C.skillLine(k)).kw, k.kw, kw);
+  }
+  assert.equal(KWX.normalizeKeywords([{ name: 'constructor' }, { name: '__proto__' }, { name: '<b>' }]).map(k => k.name).join(), 'b');
+  assert.equal(C.setTypeSystem(kwProfile([{ name: '균열' }]), 'pokemon').keywords.length, 1, 'kept across rule switches');
+});
+
+/* 78 */ await test('공용 키워드: 키트는 쌓는 기술과 쓰는 기술을 함께 갖는다 · AI가 정한 역할은 유지', () => {
+  const p = kwProfile(KWX.DEFAULT_KEYWORDS);
+  for (let i = 0; i < 30; i++) {
+    const sh = C.normalizeSheet({ name: `인물${i}`, tier: 'C', archetype: ['burst', 'tank', 'combo', 'support', 'trickster'][i % 5], skills: ['베기: 물리 50', '강타: 물리 90', '집중: 강화 자신 공격+1', '흔들기: 약화 대상 방어-1', '불꽃: 마법 70 화염'].slice(0, 2 + i % 4) }, p, { side: 'enemy' });
+    C.auditSheet(sh, p, {});
+    for (const d of p.keywords) {
+      const mine = sh.skills.filter(k => k.kw?.key === d.name);
+      if (!mine.length) continue;
+      assert.ok(d.on !== 'skill' || mine.some(k => k.kw.role === 'gain'), `${sh.name} ${d.name} must build`);
+      assert.ok(d.at === 'full' || mine.some(k => k.kw.role === 'spend'), `${sh.name} ${d.name} must spend`);
+    }
+    assert.ok(sh.skills.some(k => k.kw), `${sh.name} uses a keyword`);
+    const once = JSON.stringify(sh.skills); KWX.fitKeywords(sh, p.keywords);
+    assert.equal(JSON.stringify(sh.skills), once, 'fitting twice changes nothing');
+  }
+  const own = C.normalizeSheet({ name: '직접', tier: 'C', skills: [{ name: '가', kind: 'physical', power: 90, kw: '균열:생성2' }, { name: '나', kind: 'physical', power: 40, kw: '균열:소비(기력)' }] }, p, {});
+  KWX.fitKeywords(own, p.keywords);
+  assert.equal(KWX.kwToken(own.skills[0].kw), '균열:생성2'); assert.equal(KWX.kwToken(own.skills[1].kw), '균열:소비(기력)');
+});
+
+/* 79 */ await test('공용 키워드 만들기: 코드는 보안 검사와 모의전을 거치고, 나쁜 것은 빠지고, 모자라면 기본으로 채운다', async () => {
+  const calls = [];
+  const s = G.stateOf({}); s.profile = PROFILE;
+  const d = { ...deps, auxReady: () => true, settings: () => ({}), auxJson: async m => { calls.push(m[1].content); return calls.length === 1
+    ? { keywords: [{ name: '전류', holder: 'target', on: 'hit', max: 4, code: "if (ctx.hook === 'onBurst') { fx.hurt(ctx.spent * 2, '방전'); }" }, { name: '나쁨', holder: 'target', code: 'chat.innerHTML = 1' }, { name: '투지', holder: 'self', on: 'hurt', max: 4, at: 'spend', burst: 'heal', amount: 8 }] }
+    : { keywords: [] }; } };
+  const list = await G.makeKeywords(s, d);
+  assert.equal(calls.length, 2); assert.match(calls[1], /나쁨/);
+  assert.ok(list.find(k => k.name === '전류')?.code); assert.ok(!list.some(k => k.name === '나쁨'));
+  assert.ok(list.length >= 3 && s.profile.keywords === list);
+  s.battle = { status: 'active' };
+  await assert.rejects(G.makeKeywords(s, d), /전투가 끝난/);
+});
+
+/* 80 */ await test('행적: 전투마다 한 번만 기록되고 다시 하기를 누르면 사라진다', () => {
+  const s = freshParty('deed');
+  const foe = s.battle.st.fighters.find(f => f.side === 'enemy'); foe.hp = 1; foe.statuses = [];
+  const key = 'local:1';
+  let guard = 0;
+  while (s.battle.status === 'active' && guard++ < 6) {
+    const r = E.resolveTurn(s.battle.st, [{ actor: 'player', type: 'skill', skill: '섬광 베기', target: foe.id }]);
+    s.battle.st = r.battle; s.battle.status = r.battle.status; s.battle.turn = r.battle.turn;
+    s.battle.history.push({ key: key + guard, turn: guard, events: r.events });
+  }
+  assert.equal(s.battle.status, 'win');
+  G.finishBattle(s, SET); G.finishBattle(s, SET);
+  assert.equal(s.deeds.length, 1);
+  assert.ok(G.retryBattle(s, SET));
+  assert.equal(s.deeds.length, 0);
+  const dd = KWX.deedsOf({ status: 'win', name: '나', history: [{ events: [{ t: 'use', who: '나', skill: 'a' }, { t: 'hit', who: '적', target: '나', to: 12 }, { t: 'kwspend', who: '나', name: '균열', steal: true }] }] });
+  assert.deepEqual(dd.marks, { comeback: 1, spend: 1, steal: 1 });
 });
 
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);

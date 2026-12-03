@@ -6,7 +6,7 @@ import { auxReady, callAux, auxJson, listModels, gatherLore, matchLore, personEn
 import {
   stateOf, profileOf, ensureProfile, ensurePlayer, forgeSpec, beginBattle, syncHistory, playUserMessage,
   stopBattle, applyChanges, syncFromStatus, promptFor, msgKey, stampId, switchMode, storeTiming, modeOf, MODES,
-  playLocal, setupChat, resolveRegistered, registerCharacter, codeKit, kitInSheet, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
+  playLocal, setupChat, resolveRegistered, registerCharacter, makeKeywords, applyKeywordsTo, codeKit, kitInSheet, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
   claimLoot, restAfterBattle, resolveEnabled,
 } from './src/game.js';
 import { sheetMessages, castMessages, stateMessages, briefText, passiveMessages } from './src/prompts.js';
@@ -19,7 +19,7 @@ import { mountPanel, togglePanel, refreshPanel, refreshTrace, renderCards, setti
 const NAME = 'battletale';
 const PROMPT_KEY = 'BATTLETALE';
 const DEFAULTS = {
-  enabled: true, exclude: '', optIn: false, charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true,
+  enabled: true, exclude: '', optIn: false, charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true, autoKeywords: true,
   tokenizerMode: 'auto', geminiTokenKey: '', geminiTokenModel: 'gemini-2.5-flash',
   auxSource: 'main', auxProfile: '', auxUrl: '', auxKey: '', auxModel: '', auxMaxTokens: 10000, auxTemp: 0.4, auxTopP: null, auxReasoning: '', auxJsonMode: false, auxExtra: '', auxHeaders: '', auxProfilePreset: false, auxOverride: false, auxProfileModel: '', auxMaxInput: 16000, castScene: 20, sheetScene: 4, castBatch: 4, difficulty: 'normal', spCostScale: '1.3', auxCommands: true, sceneSize: 3, forgeLore: 'auto',
   startMode: 'hybrid', startTrigger: 'button', suggestStart: true, statTag: 'stat', statSync: 'all', trackChanges: true, loreBooks: '', loreBudget: 14000,
@@ -573,7 +573,19 @@ const panelApi = {
     return startFrom(index, { hint: '' });
   },
   command: putCommand,
-  modeAct, prepDefense, sendResult, setSetting, avatars: avatarChoices, setPortrait, setSprite, setSpriteImage, setSpriteFiles, adoptFolderArt, spritesOf, folderArtOf: target => folderArt(artNameOf(target)), artNameOf,
+  modeAct, prepDefense, sendResult, setSetting, avatars: avatarChoices, setPortrait, makeKeywords: () => work(async () => {
+    const s = state(); if (!s) return;
+    try {
+      toast('세계관 키워드를 만들고 모의전으로 확인하는 중…');
+      const list = await makeKeywords(s, deps());
+      const n = fitEveryone(s);
+      toast(`공용 키워드: ${list.map(k => k.name).join(' · ')}${n ? ` — 캐릭터 ${n}명에게 입혔어요` : ''}`, 'success');
+    } catch (e) { toast(`키워드 만들기 실패: ${e.message}`, 'error'); }
+    await saveState(); afterChange();
+  }),
+  fitKeywords: async () => { const s = state(); if (!s || s.battle?.status === 'active') return; const n = fitEveryone(s); await saveState(); afterChange(); toast(n ? `캐릭터 ${n}명의 기술에 키워드를 입혔어요.` : '모두 이미 키워드에 맞아요.', n ? 'success' : 'info'); },
+  undoKeywords: async () => { const s = state(); if (!s?.kwUndo || s.battle?.status === 'active') return; restoreFit(s); await saveState(); afterChange(); toast('키워드를 입히기 전으로 되돌렸어요.'); },
+  setSprite, setSpriteImage, setSpriteFiles, adoptFolderArt, spritesOf, folderArtOf: target => folderArt(artNameOf(target)), artNameOf,
   // Stage art for a fighter in battle: the player's, or its dex entry's (companions and named enemies).
   stageArt: f => (f?.isPlayer ? state()?.player?.sprites : f?.codexId ? deps().codex.list().find(x => x.id === f.codexId)?.sheet?.sprites : null) ?? folderArt(f?.name),
   artFolder: name => `${ART_ROOT}/${artDir(name)}/`, rescanArt: () => { FOLDER_ART.clear(); refreshPanel(); }, profiles: connectionProfiles, auxTest: auxTestRun, auxModels: auxModelList, trace: () => TRACE, clearTrace: () => { TRACE.length = 0; refreshPanel(); },
@@ -1291,6 +1303,39 @@ function rosterBrief(exceptName = '') {
     const top = (sh.skills ?? []).filter(k => k.power).sort((a, b) => b.power - a.power).slice(0, 2).map(k => `${k.name} ${k.power}`).join(', ');
     return `- ${e.name} [${sh.tier ?? '?'}] HP ${sh.maxHp ?? '?'} · ${st}${top ? ` · strongest: ${top}` : ''}`;
   }).join('\n');
+}
+
+/** Every stored sheet with a way to write it back: the player, companions, dex entries and this chat's grown copies. */
+function everySheet(s) {
+  const c = deps().codex;
+  return [
+    ...(s.player ? [{ key: 'player', sheet: s.player }] : []),
+    ...(s.companions ?? []).map((x, i) => ({ key: `comp:${x.codexId ?? x.name ?? i}`, sheet: x })),
+    ...Object.entries(s.roster ?? {}).map(([id, x]) => ({ key: `roster:${id}`, sheet: x })),
+    ...c.list().filter(e => !e.locked).map(e => ({ key: `codex:${e.id}`, sheet: e.sheet, put: () => c.put(e) })),
+  ];
+}
+/** Fit all existing characters to the world's keywords; only the keyword roles of their skills change, and they can be put back. */
+function fitEveryone(s) {
+  const undo = {};
+  const names = new Set();
+  for (const x of everySheet(s)) {
+    const old = Object.fromEntries((x.sheet.skills ?? []).map(k => [k.name, k.kw ?? null]));
+    if (!applyKeywordsTo(x.sheet, s.profile)) continue;
+    undo[x.key] = old; names.add(x.sheet.name);
+    x.put?.();
+  }
+  if (names.size) s.kwUndo = undo;
+  return names.size;
+}
+function restoreFit(s) {
+  for (const x of everySheet(s)) {
+    const old = s.kwUndo?.[x.key];
+    if (!old) continue;
+    for (const k of x.sheet.skills ?? []) if (Object.hasOwn(old, k.name)) { if (old[k.name]) k.kw = old[k.name]; else delete k.kw; }
+    x.put?.();
+  }
+  delete s.kwUndo;
 }
 
 /** Set (or transform) the picture of the player or a codex entry, everywhere it is used. */

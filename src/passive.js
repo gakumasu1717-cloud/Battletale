@@ -17,6 +17,8 @@ export const PASSIVE_HOOKS = [
 ];
 /** Hooks a skill's own extra effect can use: it only runs while that skill is being used. */
 export const SKILL_FX_HOOKS = ['onUse', 'beforeAttack', 'afterAttack'];
+/** Hooks of a world keyword's own code: it runs on the fighter holding the stacks (ctx.stacks), onBurst when it goes off (ctx.spent). */
+export const KEYWORD_HOOKS = ['onBurst', 'beforeAttack', 'afterAttack', 'beforeHit', 'afterHit', 'turnStart', 'turnEnd'];
 
 const MAX_CODE_LEN = 1500;
 const MAX_CODE_LINES = 40;
@@ -146,14 +148,14 @@ const ROOTS = new Set(['ctx', 'fx', 'Math', ...SAFE_GLOBALS]);
 const SAFE_PROPS = new Set([
   // ctx
   'hook', 'turn', 'isBoss', 'allyCount', 'foeCount', 'self', 'target', 'attacker', 'victim', 'fallen', 'skill',
-  'dmg', 'crit', 'eff', 'effMul', 'ko', 'fatal', 'hit', 'firstHit', 'mem', 'hasStatus', 'stageOf', 'rng', 'chance',
+  'dmg', 'crit', 'eff', 'effMul', 'ko', 'fatal', 'hit', 'firstHit', 'mem', 'hasStatus', 'stageOf', 'rng', 'chance', 'kw', 'stacks', 'spent',
   // fighter snapshot
   'name', 'hp', 'maxHp', 'hpPct', 'sp', 'maxSp', 'spPct', 'row', 'tier', 'elements', 'statuses', 'statusCount',
   'hasDebuff', 'hasBuff', 'down',
   // skill snapshot
   'kind', 'element', 'power', 'range', 'isBasic', 'hits', 'priority',
   // fx
-  'dmgMul', 'dmgFlat', 'heal', 'stage', 'status', 'counter', 'endure', 'flag', 'log',
+  'dmgMul', 'dmgFlat', 'heal', 'stage', 'status', 'counter', 'endure', 'flag', 'log', 'hurt',
   // Math
   'min', 'max', 'floor', 'ceil', 'round', 'abs', 'pow', 'sqrt', 'sign', 'trunc',
   // read-only string / array helpers
@@ -404,6 +406,9 @@ function buildContext(hook, b, f, extra = {}, rng) {
     mem: Object.freeze(rawMem),
     hasStatus: (who, id) => typeof id === 'string' && !!(byWho(who)?.statuses ?? []).some(x => x.id === id),
     stageOf: (who, stat) => (VALID_STATS.has(stat) ? Number(byWho(who)?.stages?.[stat] ?? 0) || 0 : 0),
+    stacks: Math.max(0, Number(extra.stacks ?? 0) || 0),
+    spent: Math.max(0, Number(extra.spent ?? 0) || 0),
+    kw: (who, name) => (typeof name === 'string' && Object.hasOwn(byWho(who)?.kw ?? {}, name) ? Number(byWho(who).kw[name]) || 0 : 0),
     rng: () => (rng ? rng.next() : 0.5),
     chance: pct => (rng ? rng.chance(clamp(Number(pct) || 0, 0, 100) / 100) : false),
   });
@@ -420,6 +425,8 @@ function createCollector() {
     counterPct: 0,
     endure: false,
     flags: [],
+    kws: [],
+    hurtPct: 0,
     logs: [],
     called: false,
   };
@@ -490,6 +497,20 @@ function createCollector() {
       ops.counterPct = clamp(p, 3, 15);
       addLog(msg);
     },
+    kw(who, name, delta, msg) {
+      const d = Math.trunc(Number(delta));
+      if (ops.kws.length >= 2 || (who !== 'self' && who !== 'target') || typeof name !== 'string' || name.length > 12 || !d) return;
+      ops.called = true;
+      ops.kws.push({ who, name, delta: clamp(d, -3, 2) });
+      addLog(msg);
+    },
+    hurt(pctMaxHp, msg) {
+      const p = Number(pctMaxHp);
+      if (!Number.isFinite(p) || p <= 0) return;
+      ops.called = true;
+      ops.hurtPct = clamp(ops.hurtPct + p, 0, 12);
+      addLog(msg);
+    },
     endure(msg) {
       ops.called = true;
       ops.endure = true;
@@ -553,7 +574,7 @@ export function evalPassive(hook, b, f, extra = {}, rng, cp = f?.customPassive) 
  * Dry-run self-test across all hooks on synthetic healthy & crisis battle snapshots.
  * Verifies security, compilation, zero runtime exceptions, and reports which hooks triggered.
  */
-export function testPassive(passive, { skill = null } = {}) {
+export function testPassive(passive, { skill = null, keyword = false } = {}) {
   const code = typeof passive === 'string' ? passive : String(passive?.code ?? '');
   const v = validatePassiveCode(code);
   if (!v.ok) return { ok: false, error: v.error, triggeredHooks: [], warnings: [] };
@@ -593,15 +614,16 @@ export function testPassive(passive, { skill = null } = {}) {
     const ally = mkFighter('동료', 'ally', 50, 100, [], {});
     const b = { turn: sc.turn, fighters: [self, ally, foe], customPassives: true };
 
-    for (const hook of skill ? SKILL_FX_HOOKS : PASSIVE_HOOKS) {
+    for (const hook of keyword ? KEYWORD_HOOKS : skill ? SKILL_FX_HOOKS : PASSIVE_HOOKS) {
       const extra = hook === 'beforeAttack' || hook === 'afterAttack'
         ? { target: foe, skill: sc.skill, dmg: sc.dmg, crit: sc.crit, eff: sc.eff, effMul: sc.effMul, ko: sc.ko }
         : hook === 'beforeHit' || hook === 'afterHit'
           ? { attacker: foe, target: foe, skill: sc.skill, dmg: sc.dmg, crit: sc.crit, eff: sc.eff, effMul: sc.effMul, ko: sc.ko, fatal: sc.fatal }
           : hook === 'onKill' ? { victim: foe, target: foe, skill: sc.skill }
           : hook === 'onAllyDown' ? { fallen: ally }
-          : hook === 'onUse' ? { target: foe, skill: sc.skill }
+          : hook === 'onUse' || hook === 'onBurst' ? { target: foe, skill: sc.skill }
           : {};
+      if (keyword) { extra.stacks = sc.turn; extra.spent = hook === 'onBurst' ? sc.turn : 0; }
       const res = evalPassive(hook, b, self, extra, rng);
       if (res?.error) {
         return { ok: false, error: `실행 오류 (${hook}): ${res.error}`, triggeredHooks: [...triggered], warnings: [] };

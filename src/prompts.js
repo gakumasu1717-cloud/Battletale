@@ -1,5 +1,6 @@
 // Every text the extension sends to a model lives here.
 import { STATUS, POKE_KO, skillLine } from './catalog.js';
+import { kwText, kwToken } from './keywords.js';
 import { eventLines, fighterLine } from './narrate.js';
 import { modeOf } from './modes/index.js';
 import { THREAT_LABEL } from './engine.js';
@@ -169,6 +170,33 @@ ${!npc ? '- CRITICAL FOR {{user}}: If the Player persona above explicitly states
 ${typeRule(profile)}
 ${FAIRNESS}
 ${SKILL_GUIDE.replace('${maxSkills}', skillCap)}${codeKit ? codedKitPart(profile) : ''}`;
+  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+}
+
+/* ====================== Aux model: shared keywords of a world ====================== */
+export function keywordMessages({ profile, brief = '', lore = '', character = '', persona = '', cast = '', prevError = '' }) {
+  const system = 'You design the shared combat keywords of one roleplay world for a turn-based engine: a few named stacks that every fighter of this world builds and spends, so that fights have setup, tension and payoff. Output ONLY one JSON object.';
+  const api = sandboxApiText(profile);
+  const user = `## Rule set
+${profileText({ ...profile, keywords: [] })}
+${brief ? `\n## World brief\n${brief}\n` : ''}${lore ? `\n## Lore\n${lore}\n` : ''}${character ? `\n## Character card\n${character}\n` : ''}${persona ? `\n## The player\n${persona}\n` : ''}${cast ? `\n## Known fighters (the keywords must suit how THESE people fight)\n${cast}\n` : ''}${prevError ? `\n## Problems with your last answer — fix them\n${prevError}\n` : ''}
+## Task
+Skim how people here fight, then write 4-5 keywords named in the story's own language and vocabulary (1-5 letters of a Korean word is ideal, no spaces).
+Answer: {"keywords": [{
+  "name": "", "desc": "한국어 한 문장: 무엇이고 왜 쌓이는지",
+  "holder": "target|self",     // on the foe, or on the one who builds it
+  "on": "skill|hit|crit|hurt|guard|dodge|variety",   // builds by itself when… ("skill" = only through skills; hurt/guard/dodge/variety need holder self)
+  "element": "",               // only with "hit": one of this world's elements, or empty
+  "max": 3-5, "decay": 0-1, "at": "full|spend",      // goes off by itself when full, or only when a skill spends it
+  "burst": "damage|heal|sp|shield|vulnerable|haste|slow|none", "amount": 4-10,
+  "dmgIn": 0-4, "dmgOut": -3..4,  // ongoing % per stack
+  "color": "one of 홍염 주황 황금 노랑 연두 초록 청록 하늘 파랑 남색 보라 자주 분홍 핏빛 갈색 모래 은색 백광 회색 먹색",
+  "code": ""                   // optional JS for what happens when it goes off (replaces "burst"); leave empty when a burst kind already says it
+}]}
+- Fights are about 4-6 turns long: a keyword must be buildable in 2-3 actions. Mix holders and triggers: at least one on the foe, one on oneself, one that rewards being hurt, guarding or varying moves.
+- They must pull in different directions (strike early / hold back / take hits / keep changing moves), and react to one another where it makes sense (code may read and move other keywords with ctx.kw / fx.kw).
+- "code" runs on the fighter HOLDING the stacks: hook 'onBurst' (ctx.spent = stacks used up, ctx.target = the other side) and, while stacks are held, beforeAttack/afterAttack/beforeHit/afterHit/turnStart/turnEnd (ctx.stacks). fx.hurt(pct 1..12) damages the one the keyword works against (the holder for "target" keywords, the foe for "self" ones). At most 2 of the keywords need code.
+${api}`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 
@@ -414,6 +442,7 @@ export function profileText(p) {
     `Tiers, weakest → strongest (HP / resource / stat ranges${p.tiers.some(t => t.desc) ? ' — who belongs there' : ''}):\n${p.tiers.map(t => `  - ${t.name}${t.aliases?.length ? ` (= ${t.aliases.join(' / ')})` : ''}: ${t.hp.join('-')}/${t.sp.join('-')}/${t.stat.join('-')}${t.desc ? ` — ${t.desc}` : ''}`).join('\n')}`,
     p.typeSystem === 'pokemon' ? `Active type system: Pokémon rules (18 types: ${Object.values(POKE_KO).join(', ')}; official chart, STAB ×1.5; "physical" = pow vs def, "magic" = mag vs res; leave weak/resist/immune empty). World elements (for the separate "elements" field): ${p.elements?.length ? p.elements.join(', ') : '불, 물, 얼음, 전기, 바람, 대지, 어둠, 빛'}` : `Active type system: World elements (${p.elements?.length ? p.elements.join(', ') : 'none'}). Pokémon 18 types (for the separate "ptypes" field): ${Object.values(POKE_KO).join(', ')}.`,
     p.notes ? `Notes: ${p.notes}` : '',
+    p.keywords?.length ? `Keywords (shared stacks every fighter of this world uses):\n${p.keywords.map(k => `  - ${kwText(k)}`).join('\n')}\n  In sheets, give each skill that uses one a field "kw": {"name": "<keyword>", "role": "gain|amp|spend", "n": 1-3 (gain/amp), "effect": "power|burst|heal|sp|shield|haste" (spend), "from": "self|target" (spend, optional — spending what the foe put on you is allowed)}. A character uses ONE main keyword (a second only with 5+ skills), must be able to BUILD what it spends, and is told apart by HOW it spends.` : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -561,7 +590,7 @@ export function worldPrompt({ mode, player, party, profile, statusWindow, change
 }
 
 /* ====================== Panel-mode prompts ====================== */
-const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive']);
+const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive', 'kwburst', 'kwspend']);
 const GUIDE_AMOUNT = [
   { upTo: 3, text: 'Show every action in order: the move, the impact, and how everyone reacts.' },
   { upTo: 10, text: 'In each clash, show the one or two actions that decided it in full; keep the exchanges between to a line or two. Give every knockout at least a sentence.' },
@@ -739,6 +768,7 @@ Read-only ctx:
 - ctx.mem: persistent per-battle key-value object (read stacks/flags stored by fx.flag)
 - ctx.hasStatus('self'|'target'|'attacker', statusId) -> boolean
 - ctx.stageOf('self'|'target'|'attacker', stat) -> -6..+6
+- ctx.kw('self'|'target'|'attacker', 'keyword name') -> current stacks of a world keyword
 - ctx.rng() -> 0..1 seeded, ctx.chance(pct) -> boolean seeded
 
 Effect API (fx.*) — engine enforces balance caps automatically:
@@ -750,6 +780,7 @@ Effect API (fx.*) — engine enforces balance caps automatically:
 - fx.status('self'|'target', statusId, chancePct, turns?, msg?): statusId MUST be one of burn|poison|bleed|stun|freeze|sleep|blind|silence|confuse|fear|vulnerable|mark|regen|shield|taunt (for speed slow/haste use fx.stage(..., 'spd', -1 or +1))
 - fx.counter(pctMaxHp, msg?): thorns/counter dmg to attacker in afterHit (3..15 % of attacker maxHp)
 - fx.endure(msg?): survive a fatal hit at 1 HP in beforeHit (max 1/battle; any fx.heal called alongside it applies right after surviving)
+- fx.kw('self'|'target', 'keyword name', delta, msg?): add (+1..+2) or remove (-1..-3) stacks of a world keyword (4 moved per turn in total)
 - fx.flag(key, value): store number/boolean/short-string in ctx.mem for stacks or once-per-battle flags
 - fx.log(msg): short flavor note
 

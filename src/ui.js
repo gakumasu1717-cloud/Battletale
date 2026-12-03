@@ -2,8 +2,9 @@
 import { escapeHtml as h, pct, norm } from './util.js';
 import { STATUS, DERIVED_KO, DERIVED_USE, statRoles, formulaText, ELEMENT_KO, THREAT_KO, ITEM_KIND_KO, inferItem, skillLine, normalizeSkill, typeName, POKE_KO, typeIn, typesFor, toPoke, elementId, TIER_PRESETS, TRAITS, rulesToText } from './catalog.js';
 import { eventLines, pkLines, josa } from './narrate.js';
-import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf } from './pkui.js';
+import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf, kwColor } from './pkui.js';
 import { findFighter } from './engine.js';
+import { kwText, kwRule, kitSummary, deedTotals, DEED_KO } from './keywords.js';
 import { THREAT_LABEL } from './engine.js';
 import { msgKey, profileOf, MODES, modeOf, allowedModes, LIMITS } from './game.js';
 import { keyMoments } from './prompts.js';
@@ -255,6 +256,7 @@ const SETTINGS = [
     { key: 'difficulty', basic: true, type: 'select', label: '난이도', options: [['easy', '쉬움 — 공정한 전투, 기습 없음, AI 가끔 실수'], ['normal', '기본 — 유저 편향 없음, 기습·지형에 대비'], ['hard', '어려움 — 강한 적·연계, 전술 없으면 돌파 불가'], ['nightmare', '악몽 — 약점 저격·기습·불리한 지형, AI 최상']], hint: '적 구성(보조모델)과 적 AI, 기습·지형 확률이 같이 바뀌어요' },
     { key: 'spCostScale', type: 'select', label: '기력 소모 배율', options: [['1', '×1.0 (가볍게)'], ['1.3', '×1.3 (기본)'], ['1.6', '×1.6 (빡빡하게)'], ['2', '×2.0 (매 턴 신중하게)']], hint: '기술 비용에 곱해져요. 잡몹은 기력 없이 싸우고, 엘리트·보스·도감 캐릭터만 기력을 써요.' },
     { key: 'showThreat', type: 'check', label: '위협도 표시' },
+    { key: 'autoKeywords', type: 'check', label: '기초 설정 때 세계관 공용 키워드도 만들기', hint: '세계관과 인물을 훑어 전투 키워드 4~5개를 만들고 모의전으로 확인해요. 보조모델을 1~2번 더 불러요.' },
     { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 인물 한꺼번에 찾기에는 적용하지 않아요.' },
     { key: 'customPassives', type: 'check', label: '주요 캐릭터 고유 부가효과 스크립트 허용', hint: '보조모델이 코딩하고 보안 검증을 통과한 패시브를 채팅에서 켰을 때 실행해요. 코딩 능력이 충분한 중·상급 보조모델 권장' },
     { key: 'autoPlay', type: 'select', label: '전투 메시지 자동 넘김', options: [['0', '끔 (탭해서 넘김)'], ['900', '빠르게'], ['1300', '보통 (기본)'], ['1900', '느리게']], hint: '탭하면 언제든 바로 다음으로' },
@@ -456,6 +458,7 @@ export function beginTurn() {
     down: !!f.down, out: f.out ?? null,
     statuses: (f.statuses ?? []).map(x => ({ id: x.id, turns: x.turns })),
     stages: { ...(f.stages ?? {}) },
+    kw: { ...(f.kw ?? {}) },
     row: f.row ?? 'front',
     charging: f.charging?.skill ?? null,
     side: f.side,
@@ -480,6 +483,7 @@ export function buildSteps(events, start = {}, { showRolls = null } = {}) {
   const statuses = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, (v.statuses ?? []).map(x => ({ id: x.id, turns: x.turns }))]));
   const stages = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, { ...(v.stages ?? {}) }]));
   const row = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, v.row ?? 'front']));
+  const kw = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, { ...(v.kw ?? {}) }]));
   const charging = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, v.charging ?? null]));
   const side = Object.fromEntries(Object.entries(start).map(([n, v]) => [n, v.side ?? null]));
   const rolls = showRolls ?? (api?.settings?.()?.showRolls ?? false);
@@ -491,6 +495,7 @@ export function buildSteps(events, start = {}, { showRolls = null } = {}) {
     statuses: Object.fromEntries(Object.entries(statuses).map(([n, list]) => [n, list.map(x => ({ ...x }))])),
     stages: Object.fromEntries(Object.entries(stages).map(([n, st]) => [n, { ...st }])),
     row: { ...row },
+    kw: Object.fromEntries(Object.entries(kw).map(([n, v]) => [n, { ...v }])),
     charging: { ...charging },
   });
   const steps = [];
@@ -558,6 +563,10 @@ export function buildSteps(events, start = {}, { showRolls = null } = {}) {
       if (nv === 0) delete st[e.stat];
       else st[e.stat] = nv;
     }
+    if (e.t === 'kw' && e.who) (kw[e.who] ??= {})[e.name] = e.now;
+    if (e.t === 'kwburst' && kw[e.who]) kw[e.who][e.name] = 0;
+    if (e.t === 'kwspend' && kw[e.target] && e.effect !== 'burst') kw[e.target][e.name] = 0;
+    if (e.t === 'down' && kw[e.who]) kw[e.who] = {};
     if (e.t === 'charge' && e.who) charging[e.who] = e.skill ?? '';
     if ((e.t === 'break' || e.t === 'skip') && e.who) charging[e.who] = null;
     if (e.t === 'swap' && e.who) {
@@ -674,7 +683,7 @@ function battleTab(s) {
   const ui = api.ui;
   ui.typeSystem = p.typeSystem;
   const threat = THREAT_LABEL[b.threat?.level];
-  const ctx = { ui, busy, inventory: s.inventory, settings: api.settings(), spLabel: p.spLabel, value: id => document.getElementById(id)?.value?.trim() ?? '', art: F => api.stageArt?.(F), camMs: camMs(), camEl: ui.camStart ? Date.now() - ui.camStart : 0 };
+  const ctx = { ui, busy, inventory: s.inventory, settings: api.settings(), spLabel: p.spLabel, value: id => document.getElementById(id)?.value?.trim() ?? '', art: F => api.stageArt?.(F), keywords: p.keywords ?? [], camMs: camMs(), camEl: ui.camStart ? Date.now() - ui.camStart : 0 };
   const V = M.view(b.st, p, ctx);
   const terr = b.st.terrain ?? [];
   const STG_KO = { pow: '공격', mag: '특공', def: '방어', res: '특방', spd: '스피드', acc: '명중', eva: '회피', luk: '운' };
@@ -697,6 +706,7 @@ function battleTab(s) {
       if (stepSnap.statuses?.[F.name] != null) F.statuses = stepSnap.statuses[F.name].map(x => ({ ...x }));
       if (stepSnap.stages?.[F.name] != null) F.stages = { ...stepSnap.stages[F.name] };
       if (stepSnap.row?.[F.name] != null) F.row = stepSnap.row[F.name];
+      if (stepSnap.kw?.[F.name] != null) F.kw = { ...stepSnap.kw[F.name] };
       if (stepSnap.out?.[F.name] !== undefined) F.out = stepSnap.out[F.name];
       if (stepSnap.charging && F.noteCls === 'charge') {
         const ch = stepSnap.charging[F.name];
@@ -1067,7 +1077,7 @@ function profileCard(sh, p, { target, sub = '', btns = '', current = true }) {
       ${btns}</div>
     ${open ? portraitControls(target, sh.portrait) : ''}
     ${bar(current ? sh.hp : sh.maxHp, sh.maxHp, 'hp', p.hpLabel)}${sh.maxSp ? bar(current ? sh.sp : sh.maxSp, sh.maxSp, 'sp', p.spLabel) : ''}
-    ${statGrid(sh.stats, p)}
+    ${statGrid(sh.stats, p)}${kitLine(sh, p)}
   </div>`;
 }
 
@@ -1211,7 +1221,7 @@ function sheetTab(s) {
   return `${personaBanner(busy)}${card}${artSection('player', mode)}${editForm}${mode === 'ai' ? aiForm : ''}${mode !== 'view' ? feedbackBox('player', busy) : ''}${passiveBox(me, 'player', { mode, busy })}
     <div class="bt-section"><div class="bt-sub">기술 <small class="sd-hint">클릭하면 상세 보기</small></div>${mode === 'edit' ? skillRows(me.skills, p, { del: true }) : skillView(me.skills, p, 'player')}</div>
     <div class="bt-section"><div class="bt-sub">함께 다니는 인물 ${tip('따로 편입할 필요 없어요. 전투를 만들 때 보조모델이 대화를 보고 장면에 있는 도감 인물을 아군·적으로 넣어요. 여기 있는 사람은 「요즘 같이 다님」으로 참고만 해요.')}</div>${comps ? `<div class="pc-chips">${comps}</div>` : '<div class="bt-empty">없음</div>'}</div>
-    <div class="bt-section"><div class="bt-sub">가방</div>${bag ? (mode === 'edit' ? bag : `<div class="pc-chips">${bag}</div>`) : '<div class="bt-empty">비어 있음</div>'}
+    ${deedsBox(s)}<div class="bt-section"><div class="bt-sub">가방</div>${bag ? (mode === 'edit' ? bag : `<div class="pc-chips">${bag}</div>`) : '<div class="bt-empty">비어 있음</div>'}
       ${mode === 'edit' ? '<div class="bt-row"><input type="text" class="text_pole" id="bt-new-item" data-enter="add-item" placeholder="아이템 추가 (예: 하급 포션)"><button class="menu_button" data-act="add-item">추가</button></div>' : ''}</div>`;
 }
 
@@ -1253,6 +1263,7 @@ function rulesTab(s) {
     <div class="bt-section"><div class="bt-sub">등급 체계 ${tip('세계관에 고유 랭크(헌터 F~S, 무협 경지 등)가 있으면 AI 룰 분석이 그 이름을 그대로 써요. 프리셋을 바꾸면 등록된 캐릭터 등급도 같은 위치의 새 등급으로 옮겨요.')}</div>
       <div class="bt-row bt-wrap">${Object.entries(TIER_PRESETS).map(([k, v]) => `<button class="menu_button ${p.tiers.map(t => t.name).join('|') === v.tiers.map(t => t.name).join('|') ? 'bt-on' : ''}" data-act="tier-preset" data-v="${k}" ${busy ? 'disabled' : ''}>${h(v.ko)}</button>`).join('')}</div>
 </div>
+    ${keywordSection(s, p, busy)}
     <div class="bt-section bt-row bt-wrap">
       <button class="menu_button" data-act="gen-rules" ${busy ? 'disabled' : ''}>AI로 세계관 룰 분석</button>
       <button class="menu_button bt-send" data-act="edit-rules-form">직접 편집</button>
@@ -1263,6 +1274,30 @@ function rulesTab(s) {
     <div class="bt-section">
       <button class="menu_button bt-danger" data-act="reset-chat">이 채팅의 전투 데이터 초기화</button>
     </div>`;
+}
+
+/** This world's shared keywords: what they do, and the buttons to make them or fit existing characters to them. */
+function keywordSection(s, p, busy) {
+  const list = p.keywords ?? [];
+  const fighting = s.battle?.status === 'active';
+  const off = busy || fighting ? 'disabled' : '';
+  return `<div class="bt-section"><div class="bt-sub">공용 키워드</div>
+    ${list.length ? list.map(d => `<div class="kw-def" style="--kc:${kwColor(d)}"><b>${h(d.name)}</b>${d.code ? '<small>AI 코드</small>' : ''}${d.power < 1 ? `<small>효과 ${Math.round(d.power * 100)}%</small>` : ''}${d.desc ? `<div>${h(d.desc)}</div>` : ''}<em>${h(kwRule(d))}</em></div>`).join('') : '<div class="bt-note">아직 없어요. 만들면 이 세계의 모든 캐릭터가 같은 키워드를 쌓고 쓰게 돼요.</div>'}
+    <div class="bt-row bt-wrap"><button class="menu_button ${list.length ? '' : 'bt-send'}" data-act="kw-make" ${off}>${list.length ? '키워드 다시 만들기' : '키워드 만들기'}</button>
+    ${list.length ? `<button class="menu_button" data-act="kw-fit" ${off}>기존 캐릭터에 입히기</button>` : ''}${s.kwUndo ? `<button class="menu_button" data-act="kw-undo" ${off}>입히기 되돌리기</button>` : ''}</div>
+    ${fighting ? '<div class="sd-hint">전투가 끝난 뒤에 바꿀 수 있어요.</div>' : ''}</div>`;
+}
+/** A sheet's keyword loop in one line, and (for the player) how they have fought so far. */
+function kitLine(sh, p) {
+  const list = kitSummary(sh, p.keywords);
+  return list.length ? `<div class="kw-kit">${list.map(x => { const d = p.keywords.find(k => k.name === x.name); return `<span class="kw-chip" style="--kc:${kwColor(d)}" title="${h(kwText(d))}">${h(x.name)}</span> ${h(x.text)}${x.auto ? ` · ${h(x.auto)}` : ''}`; }).join('<br>')}</div>` : '';
+}
+function deedsBox(s) {
+  const t = deedTotals(s.deeds);
+  if (!t.battles) return '';
+  const marks = Object.entries(t.marks).filter(([k]) => DEED_KO[k]).sort((a, b) => b[1] - a[1]);
+  const kws = Object.entries(t.keywords).sort((a, b) => b[1] - a[1]);
+  return `<div class="bt-section"><div class="bt-sub">행적 <small class="sd-hint">전투 ${t.battles}번</small></div><div class="pc-chips">${marks.map(([k, n]) => `<span class="pc-chip">${h(DEED_KO[k])} <b>${n}</b></span>`).join('')}${kws.map(([k, n]) => `<span class="pc-chip">${h(k)} 사용 <b>${n}</b></span>`).join('') || ''}</div></div>`;
 }
 
 /** Edit the rule set and the world brief as plain text (no JSON). */
@@ -1496,6 +1531,9 @@ function onClick(e) {
     case 'pt-pixel': return api.setPortrait(v, p0 => (p0 ? { ...p0, pixel: !p0.pixel } : null));
     case 'pt-clear': return api.setPortrait(v, null);
     case 'sp-clear': { const k = el.dataset.slot; return api.setSprite(v, cur => (k === 'idle' ? null : { ...cur, [k]: undefined })); }
+    case 'kw-make': if (!(api.state()?.profile?.keywords?.length) || confirm('지금 키워드를 새로 만들까요? 캐릭터의 키워드 역할은 새 키워드에 맞춰 다시 정해요.')) return api.makeKeywords(); return;
+    case 'kw-fit': return api.fitKeywords();
+    case 'kw-undo': return api.undoKeywords();
     case 'sp-adopt': return api.adoptFolderArt?.(v);
     case 'sp-rescan': return api.rescanArt?.();
     case 'view-toggle': return api.setSetting('battleView', stageOn() ? 'sheet' : 'stage');

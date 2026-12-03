@@ -1629,3 +1629,19 @@
 #bt-panel .pk-msg .ink-sk, #bt-panel .pk-log .ink-sk { font-weight: 600; color: color-mix(in srgb, var(--sc) 70%, #fff); }
 #bt-panel .pk-msg .ink-sk, #bt-panel .pk-log .ink-sk { padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--sc) 22%, transparent); color: color-mix(in srgb, var(--sc) 55%, #fff); }
 #bt-panel .stg .su-card { height: 50%; background: #191b22b3; border-color: color-mix(in srgb, var(--tc) 45%, transparent); }
+
+/* ===================== v0.25 shared keywords ===================== */
+#bt-panel .kw-row { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; }
+#bt-panel .kw-chip { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 16px; white-space: nowrap; color: #eef0f5; background: color-mix(in srgb, var(--kc) 38%, #14161c); border: 1px solid color-mix(in srgb, var(--kc) 70%, transparent); }
+#bt-panel .kw-chip.full { background: var(--kc); }
+#bt-panel .su .kw-row { justify-content: center; }
+#bt-panel .su .kw-chip { font-size: 9.5px; line-height: 14px; padding: 0 3px; }
+#bt-panel .su-st, #bt-panel .su-intent { white-space: normal; }
+#bt-panel .kw-def { margin: 4px 0; padding: 5px 9px; border-left: 3px solid var(--kc); border-radius: 5px; background: #14161c; font-size: 12px; }
+#bt-panel .kw-def small { margin-left: 6px; color: var(--bt-dim, #a9adb8); }
+#bt-panel .kw-def em { display: block; font-style: normal; color: var(--bt-dim, #a9adb8); font-size: 11.5px; }
+#bt-panel .kw-kit { margin-top: 6px; font-size: 11.5px; line-height: 1.8; }
+#bt-panel .sk-tag.kw { color: #e8d9a8; }
+#bt-panel .kw-chip i { font-style: normal; opacity: .75; }
+#bt-panel .su .kw-chip i { display: none; }
+#bt-panel .su .kw-row { flex-wrap: nowrap; gap: 2px; }

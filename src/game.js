@@ -3,9 +3,11 @@
 import { safeSprites, normalizeProfile, setTypeSystem, normalizeSheet, normalizeSkill, inferSkill, parseSkillLine, skillLine, DEFAULT_PROFILE, tierOf, elementId, auditSheet, requestedSkillCap, toPoke, typesFor, typeName } from './catalog.js';
 import { THREAT_LABEL, threatOf, createBattle } from './engine.js';
 import { parseBattleBody, parseChange, sheetFromStatFields, stripBlocks } from './parse.js';
-import { ruleMessages, setupMessages, briefText, sheetMessages, kitMessages, forgeMessages, planMessages, commandMessages, sheetText, turnPrompt, startPrompt, idlePrompt, worldPrompt, summaryPrompt, panelWaitPrompt } from './prompts.js';
+import { keywordMessages, ruleMessages, setupMessages, briefText, sheetMessages, kitMessages, forgeMessages, planMessages, commandMessages, sheetText, turnPrompt, startPrompt, idlePrompt, worldPrompt, summaryPrompt, panelWaitPrompt } from './prompts.js';
 import { MODES, modeOf } from './modes/index.js';
 import { normalizeCustomPassive, testPassive } from './passive.js';
+import { normalizeKeywords, DEFAULT_KEYWORDS, fitKeywords, kwText, deedsOf } from './keywords.js';
+import { tuneKeyword } from './kwsim.js';
 import { quickBlocks } from './modes/shared.js';
 import { hashStr, clone, norm, num, clamp, uid } from './util.js';
 
@@ -50,6 +52,7 @@ export function stateOf(meta) {
   s.inventory ??= [];
   s.battle ??= null;
   s.archive ??= [];
+  s.deeds ??= [];
   s.idle ??= {};
   s.timing ??= {};
   s.lastResult ??= '';
@@ -120,6 +123,7 @@ export async function ensureProfile(s, deps, { force = false } = {}) {
     }
   }
   if (!profile) profile = profileFromStatFields(deps.statFields?.()) ?? normalizeProfile(DEFAULT_PROFILE);
+  if (s.profile?.keywords?.length) profile.keywords = s.profile.keywords;
   s.profile = profile;
   deps.cache?.set(profile);
   return profile;
@@ -193,6 +197,7 @@ export async function setupChat(s, deps, { player = true } = {}) {
   const n = Math.max(4, Math.min(20, Number(deps.settings?.()?.castScene) || 12));
   const raw = await deps.auxJson(setupMessages({ lore: await deps.lore(), character: deps.character(), persona: persona.text, personaName: persona.name, history: deps.scene?.(n) ?? '', statTag: [fields ? JSON.stringify(fields) : '', deps.statedRank?.() ? `{{user}}'s rank as written in the story/status window: "${deps.statedRank()}" — this rank name MUST appear in the tier ladder (as a step name or in its aliases), at the position the world gives it.` : ''].filter(Boolean).join(' / ') }), { maxTokens: 4000 });
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tiers)) throw new Error('보조모델 답에 등급 체계가 없어요');
+  const oldKeywords = normalizeKeywords(s.profile?.keywords);
   const pokemon = s.profile?.typeSystem === 'pokemon' || deps.settings?.()?.ruleSet === 'pokemon';
   let profile = normalizeProfile(raw);
   if (pokemon) profile = setTypeSystem(profile, 'pokemon');
@@ -205,9 +210,61 @@ export async function setupChat(s, deps, { player = true } = {}) {
   s.activated = true;
   s.disabled = false;
   deps.trace?.('setup', `기초 설정 · ${profile.name}`, `페르소나: ${persona.text ? `${persona.text.length}자 (${persona.source ?? 'direct'})` : '비어 있음'}\n${briefText(s.brief)}\n\n[메인 모델용]\n${teller || '(없음)'}`);
+  // Keywords come before the first sheet, so the sheet can be built on them; a world that has them keeps them.
+  if (deps.settings?.()?.autoKeywords !== false) {
+    if (oldKeywords.length) s.profile.keywords = oldKeywords;
+    else await makeKeywords(s, deps).catch(e => deps.trace?.('error', '공용 키워드', String(e?.message ?? e)));
+  }
   // A sheet made before the setup was judged without it; only build one when there is none (edits are kept).
   if (player && !s.player) await ensurePlayer(s, deps);
   return s.brief;
+}
+
+/**
+ * Make this world's shared keywords: one aux call (a second only when the code or the mock fights reject something),
+ * then every keyword is security-checked and played in mock fights. Too strong → weakened; unusable → left out;
+ * fewer than three left → filled up with the built-in ones. The set is then fixed for the chat.
+ */
+export async function makeKeywords(s, deps) {
+  if (s.battle?.status === 'active') throw new Error('전투가 끝난 뒤에 바꿀 수 있어요');
+  if (!deps.auxReady?.()) throw new Error('보조모델이 필요해요');
+  const profile = profileOf(s);
+  const persona = deps.persona?.() ?? {};
+  const cast = (deps.codex?.list?.() ?? []).slice(-12).map(e => `- ${e.name}: ${String(e.concept || e.sheet?.desc || '').slice(0, 140)}${e.sheet?.skills?.length ? ` | ${e.sheet.skills.slice(0, 4).map(k => k.name).join(', ')}` : ''}`).join('\n');
+  const allowCode = deps.settings?.()?.customPassives !== false;
+  const kept = [], notes = [];
+  let prevError = '';
+  for (let attempt = 0; attempt < 2 && kept.length < 4; attempt++) {
+    const raw = await deps.auxJson(keywordMessages({ profile, brief: briefText(s.brief), lore: attempt ? '' : String((await deps.lore?.().catch(() => '')) ?? '').slice(0, 6000), character: String(deps.character?.() ?? '').slice(0, 3000), persona: String(persona.text ?? '').slice(0, 1200), cast, prevError }), { maxTokens: 4000, label: `공용 키워드${attempt ? ' · 고치기' : ''}` });
+    const errors = [];
+    for (const k of normalizeKeywords(raw?.keywords ?? raw)) {
+      if (kept.length >= 5 || kept.some(x => x.name === k.name)) continue;
+      if (k.code) {
+        const t = allowCode ? testPassive(k.code, { keyword: true }) : { ok: false, error: '코드 사용이 꺼져 있음' };
+        if (!t.ok) { errors.push(`${k.name}: ${t.error}`); notes.push(`${k.name}: 코드 제외 (${t.error})`); if (attempt === 0 && allowCode) continue; delete k.code; }
+      }
+      const r = tuneKeyword(k);
+      notes.push(...r.notes.map(n => `${k.name}: ${n}`));
+      if (r.def) { kept.push(r.def); notes.push(`${k.name}: 모의전 승률 ${Math.round(r.m.rate * 100)}% · 판당 쌓기 ${r.m.gained.toFixed(1)}회 · 사용 ${r.m.used.toFixed(1)}회`); }
+      else errors.push(`${k.name}: never used or always failed in mock fights`);
+    }
+    if (!errors.length) break;
+    prevError = errors.join('\n');
+  }
+  for (const d of DEFAULT_KEYWORDS) if (kept.length < 3) { kept.push({ ...d }); notes.push(`${d.name}: 부족해서 기본 키워드로 채움`); }
+  s.profile = { ...profile, keywords: kept };
+  deps.cache?.set?.(s.profile);
+  deps.trace?.('setup', `공용 키워드 ${kept.length}개`, [...kept.map(kwText), '', ...notes].join('\n'));
+  return kept;
+}
+
+/** Give a sheet this world's keywords without rerolling it. Returns true when a skill changed. */
+export function applyKeywordsTo(sheet, profile) {
+  if (!sheet?.skills || !profile?.keywords?.length) return false;
+  const sig = () => JSON.stringify(sheet.skills.map(k => k.kw ?? null));
+  const before = sig();
+  fitKeywords(sheet, profile.keywords);
+  return sig() !== before;
 }
 
 /** Add a world rank name as an alias of a ladder step (kept in the chat's profile and the cached rule set). */
@@ -897,6 +954,7 @@ export function retryBattle(s, settings = {}) {
     s.inventory = clone(pre.inventory ?? s.inventory); s.roster = clone(pre.roster ?? s.roster);
   }
   s.archive = s.archive.filter(a => a.id !== b.id);
+  s.deeds = (s.deeds ?? []).filter(d => d.id !== b.id);
   s.lastResult = null;
   const spec = clone(b.spec0 ?? b.spec);
   const next = beginBattle(s, spec, { originIndex: b.originIndex, originHash: b.originHash, settings, mode: b.mode });
@@ -927,6 +985,7 @@ export function syncHistory(s, chat, settings = {}) {
   if (i >= 0) {
     const wasOver = b.status !== 'active';
     const rolled = b.history.length - i;
+    if (wasOver) s.deeds = (s.deeds ?? []).filter(d => d.id !== b.id);
     if (wasOver && b.partyBefore) { s.player = b.partyBefore.player; s.companions = b.partyBefore.companions; s.archive = s.archive.filter(a => a.id !== b.id); }
     const rebuilt = rebuildTo(s, b, i, settings);
     if (!rebuilt) {
@@ -1110,6 +1169,12 @@ export function finishBattle(s, settings = {}) {
   const enemies = modeOf(b.mode).enemiesOf(b.st).map(f => f.name).join(', ');
   s.lastResult = `${b.title ? `${b.title}: ` : ''}vs ${enemies} — ${String(b.status).toUpperCase()} after ${b.turn - 1} turns`;
   s.archive = [{ id: b.id, title: b.title || enemies, result: RESULT_KO[b.status] ?? b.status, mode: b.mode, turns: b.turn - 1, at: Date.now(), cards: b.history.map(h => ({ key: h.key, turn: h.turn, events: h.events, via: h.via })), origin: b.originIndex }, ...s.archive.filter(a => a.id !== b.id)].slice(0, ARCHIVE_KEEP);
+  // How the player fought: one record per battle, so a retry or a rollback simply takes its record away.
+  if (b.status !== 'stopped' && b.mode !== 'stealth' && s.player) {
+    const fighters = b.st.fighters ?? b.st.b?.fighters ?? [];
+    const name = fighters.find(f => f.isPlayer)?.name ?? s.player.name;
+    s.deeds = [...(s.deeds ?? []).filter(d => d.id !== b.id), { id: b.id, at: Date.now(), vs: enemies, result: b.status, ...deedsOf({ history: b.history, status: b.status, name, fighters, ratio: b.threat?.ratio ?? 1 }) }].slice(-60);
+  }
   for (const k of Object.keys(s.timing)) if (s.timing[k].battle === b.id) delete s.timing[k];
   b.resultPending = settings.playMode !== 'chat';
 }

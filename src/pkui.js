@@ -1,5 +1,6 @@
 // Pokémon-style battle screen pieces: scene, info boxes, HP bars, sprites, menu grid.
 import { escapeHtml as h, clamp } from './util.js';
+import { kwText, kwSkillText } from './keywords.js';
 import { STATUS, typeName, typeIn, typesFor, skillLine, POKE_TYPES, ELEMENT_KO, bonusText, toPoke } from './catalog.js';
 import * as E from './engine.js';
 
@@ -61,7 +62,8 @@ const WORLD_GUESS = [
 const SWATCH_LIST = Object.keys(SWATCHES).filter(k => k !== '회색');
 let colorCtx = { sys: 'world', colors: {} };
 /** Use this rule profile's colours (called before each render). */
-export function setColorContext(p) { colorCtx = { sys: p?.typeSystem === 'pokemon' ? 'pokemon' : 'world', colors: p?.colors ?? {} }; }
+let kwDefs = [];
+export function setColorContext(p) { kwDefs = p?.keywords ?? [];  colorCtx = { sys: p?.typeSystem === 'pokemon' ? 'pokemon' : 'world', colors: p?.colors ?? {} }; }
 const swatchHex = v => (SWATCHES[v] ?? (/^#[0-9a-f]{6}$/i.test(String(v ?? '')) ? v : null));
 /** The colour of a type id under the active rules. */
 export function typeHex(id, sys = colorCtx.sys) {
@@ -134,7 +136,7 @@ export function vf(f, { side, intel = 2, typeSystem = 'world', note = '', noteCl
     sp: f.maxSp > 0 && (side === 'ally' || !f.noSp) ? f.sp : null, maxSp: f.maxSp, spLabel, statuses: f.statuses ?? [], note, noteCls,
     down: !!(f.down || f.out), out: f.out, side, selected, posture, sub, threat: f.threat,
     row: f.row === 'back' ? 'back' : 'front', shape: shapeOf(f, { side, intel }), portrait: f.portrait?.src ? f.portrait : null, hidden: side === 'enemy' && intel === 0,
-    stages: f.stages ?? {}, typeSystem, isPlayer: !!f.isPlayer, codexId: f.codexId ?? null,
+    stages: f.stages ?? {}, kw: f.kw ?? {}, typeSystem, isPlayer: !!f.isPlayer, codexId: f.codexId ?? null,
   };
 }
 
@@ -275,6 +277,12 @@ export function allyCard(F, ctx) {
  * and the enemy's intent as a plain line under it. No art, glows or badges; the colour lives on the edge only.
  * Rows keep data-act="pk:pick" / "pk:inspect", so targeting, long-press details and the turn FX work as before. */
 const STATE_KO = F => (F.out === 'yield' ? '항복' : F.out ? '이탈' : F.down ? '쓰러짐' : '');
+/** Keyword stacks as small counters in the keyword's own colour (ctx.keywords = this world's set). */
+export const kwColor = d => SWATCHES[d?.color] ?? Object.values(SWATCHES)[[...String(d?.name ?? '')].reduce((a, c) => a + c.charCodeAt(0), 0) % 20];
+export function kwChips(kw, defs) {
+  const on = (defs ?? []).filter(d => kw?.[d.name] > 0);
+  return on.length ? `<div class="kw-row">${on.map(d => `<span class="kw-chip ${kw[d.name] >= d.max ? 'full' : ''}" style="--kc:${kwColor(d)}" title="${h(kwText(d))}">${h(d.name)} <b>${kw[d.name]}</b><i>/${d.max}</i></span>`).join('')}</div>` : '';
+}
 function statusText(F) {
   const st = F.statuses.map(s => `${STATUS_SHORT[s.id] ?? STATUS[s.id]?.ko ?? s.id}${s.turns ? ` ${s.turns}` : ''}`);
   const stg = Object.entries(F.stages ?? {}).filter(([, v]) => v).map(([k, v]) => `${STAGE_SHORT[k] ?? k} ${v > 0 ? '+' : ''}${v}`);
@@ -300,7 +308,7 @@ function unitRow(F, ctx, side) {
     <div class="ur-bars"><div class="ur-hp"><div class="ur-trail" style="width:${Math.max(from, pct)}%" data-to="${pct}"></div><div class="pk-hp-fill ${F.hpUnknown ? 'u' : hpCls(pct)}" style="width:${from}%" data-to="${pct}"></div></div><span class="ur-num">${h(num)}</span></div>
     ${spPct != null ? `<div class="ur-bars sp"><div class="ur-sp"><div style="width:${spPct}%"></div></div><span class="ur-num">${h(F.spLabel ?? 'SP')} ${F.showNums ? `${F.sp}/${F.maxSp}` : `${spPct}%`}</span></div>` : ''}
     ${state || sts ? `<div class="ur-st">${state ? `<b>${state}</b>${sts ? ' · ' : ''}` : ''}${h(sts)}</div>` : ''}
-    ${intent}${fx.html}</div>`;
+    ${kwChips(F.kw, ctx?.keywords)}${intent}${fx.html}</div>`;
 }
 
 /** Field = enemies (front line, then back line) · allies · then the message box, right above the commands. */
@@ -336,7 +344,7 @@ function stageLayout(list, side) {
   const out = {};
   ordered.forEach((F, i) => {
     const r = Math.floor(i / per), j = i % per;
-    const y = 90 - r * gap;
+    const y = 83 - r * gap;
     const zig = per === 1 ? (r % 2 ? 19 : 0) : (j ? 19 : 0) + (r % 2 ? 7 : 0);
     const d = (rows <= 1 ? 20 : 16) + zig + r * 1.5;
     out[F.name] = { d, side, y, h: base * (1 - r * 0.07), z: 1000 - r * 10 - j, rows };
@@ -397,7 +405,7 @@ function stageUnit(F, ctx, side, p, cam) {
     <div class="su-plate"><div class="su-name"><b${ctx?.ink?.[h(F.name)] ? ` style="color:${ctx.ink[h(F.name)]}"` : ''}>${h(F.name)}</b>${F.threat === 'boss' ? '<em>보스</em>' : F.threat === 'elite' ? '<em>정예</em>' : ''}</div>
       <div class="su-hp"><div class="ur-trail" style="width:${Math.max(from, pct)}%" data-to="${pct}"></div><div class="pk-hp-fill ${F.hpUnknown ? 'u' : hpCls(pct)}" style="width:${from}%" data-to="${pct}"></div></div>
       ${F.sp != null && F.maxSp > 0 ? `<div class="su-sp"><div style="width:${clamp(Math.round(F.sp / Math.max(1, F.maxSp) * 100), 0, 100)}%"></div></div>` : ''}
-      ${state || sts ? `<div class="su-st">${state ? `<b>${state}</b> ` : ''}${h(sts)}</div>` : ''}${intent}</div>
+      ${state || sts ? `<div class="su-st">${state ? `<b>${state}</b> ` : ''}${h(sts)}</div>` : ''}${kwChips(F.kw, ctx?.keywords)}${intent}</div>
     ${pops}</div>`;
 }
 export function stageScene(V, ctx, { box = '' } = {}) {
@@ -485,6 +493,7 @@ export function skillItem(k, { actor, b, sys, foe = null, cd = 0, used = false, 
   if (['physical', 'magic'].includes(k.kind)) tags.push({ text: `${k.kind === 'magic' ? '마법' : '물리'} ${k.power}${k.hits > 1 ? `×${k.hits}` : ''}` });
   else if (k.kind === 'heal') tags.push({ text: `회복 ${k.power}%` });
   else tags.push({ text: { buff: '강화', debuff: '방해', guard: k.protect ? '막기' : '방어', revive: '부활', cleanse: '정화' }[k.kind] ?? k.kind });
+  if (k.kw) tags.push({ text: k.kw.role === 'spend' ? `${k.kw.key} 소비` : `${k.kw.key}+${k.kw.n}`, cls: 'kw' });
   if (k.priority > 0) tags.push({ text: '선공', cls: 'prio' });
   if (foe && ['physical', 'magic'].includes(k.kind)) {
     const mul = E.elementMul(foe, k.element, b).mul;
@@ -592,6 +601,7 @@ export function skillDetailLines(k, { verbose = false } = {}) {
   for (const [s2, v2] of Object.entries(k.selfStages ?? {})) lines.push(`자신 ${STG[s2] ?? s2} ${v2 > 0 ? '▲' : '▼'}${Math.abs(v2)}`);
   if (k.kind === 'heal') lines.push(`HP ${k.power}% 회복`);
   if (k.selfHeal) lines.push(`자신 HP ${k.selfHeal}% 회복`);
+  if (k.kw) lines.push(kwSkillText(k.kw, kwDefs));
   if (k.drain) lines.push(`피해 흡수 ${Math.round(k.drain * 100)}%`);
   if (k.crit) lines.push('급소율 상승');
   if (k.bonusIf) lines.push(bonusText(k.bonusIf));

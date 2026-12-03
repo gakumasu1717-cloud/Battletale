@@ -1,6 +1,7 @@
 // Turns engine events into text: Korean for the on-screen cards, English for prompts.
 import { STATUS, DERIVED_KO, ELEMENT_KO } from './catalog.js';
 import { DIFF_KO, active } from './engine.js';
+import { KW_EFFECT } from './keywords.js';
 
 const stName = (id, lang) => STATUS[id]?.[lang === 'ko' ? 'ko' : 'en'] ?? id;
 const STAT_EN = { pow: 'physical attack', mag: 'magic attack', def: 'defense', res: 'resistance', spd: 'speed', acc: 'accuracy', eva: 'evasion', luk: 'luck' };
@@ -45,6 +46,9 @@ export function eventLine(e, { lang = 'ko', showRolls = true, hp = true } = {}) 
     case 'hpcost': return ko ? `  · ${e.who} 「${e.skill}」에 HP ${e.dmg}를 바침 (${e.from}%→${e.to}%)` : `  ${e.who} pays ${e.dmg} HP to use "${e.skill}" (HP ${e.from}% → ${e.to}%).`;
     case 'combo': return ko ? `  ✦ 연계 발동! ${e.target} 상대로 위력 ×${e.mul}` : `  COMBO: the condition is met against ${e.target}, power ×${e.mul}.`;
     case 'consume': return ko ? `  · ${e.who}의 ${stName(e.status, 'ko')}이(가) 터지며 사라짐` : `  ${e.who}'s ${stName(e.status, 'en')} is consumed by the blow.`;
+    case 'kw': return e.fade ? '' : ko ? `  · ${e.who} 「${e.name}」 ${e.delta > 0 ? '+' : ''}${e.delta} (${e.now}/${e.max})` : `  ${e.name} on ${e.who}: ${e.now}/${e.max}.`;
+    case 'kwburst': return ko ? `  ✦ ${e.who}의 「${e.name}」 ${e.n}개가 터짐!` : `  KEYWORD: ${e.n} stack(s) of "${e.name}" on ${e.who} go off at once (built by ${e.src}).`;
+    case 'kwspend': return ko ? `  ✦ ${e.who} 「${e.name}」 ${e.n}개 소비 → ${KW_EFFECT[e.effect] ?? ''}${e.steal ? ' (상대가 쌓은 것을 되받음)' : ''}` : `  KEYWORD: ${e.who} spends ${e.n} "${e.name}" (${e.effect})${e.steal ? ' — turning what the foe had put on them to their own use' : ''}.`;
     case 'endure': return ko ? `  · ${e.who} 간신히 버텨냄!` : `  ${e.who} barely holds on!`;
     case 'passive': return ko ? `  ✦ ${e.who}의 고유 특성 「${e.name}」 발동!${e.msg ? ` (${e.msg})` : ''}` : `  [Passive] ${e.who}'s signature trait "${e.name}" triggers!${e.msg ? ` (${e.msg})` : ''}`;
     case 'protect': return ko ? `▶ ${e.who}: 방어 자세 ${e.ok ? '— 이번 턴 공격을 모두 막는다' : `실패${showRolls && e.chance != null ? ` (${e.chance}%)` : ''}`}` : `${e.who} ${e.ok ? 'braces to block every attack this turn' : 'tries to brace again, but fails'}.`;
@@ -241,6 +245,9 @@ export function pkLines(events, { showRolls = true } = {}) {
       case 'rest': L(`${j(e.who, '은', '는')} 숨을 고르며 기력을 회복했다!`); break;
       case 'hpcost': L(`${j(e.who, '은', '는')} 몸을 깎아 힘을 끌어냈다!`); break;
       case 'combo': L('연계가 터졌다!'); break;
+      case 'kw': if (!e.fade && e.delta > 0) L(`${e.who}에게 ${j(e.name, '이', '가')} ${e.delta > 1 ? `${e.delta}개 ` : ''}쌓였다. (${e.now}/${e.max})`); break;
+      case 'kwburst': L(`${e.who}의 ${j(e.name, '이', '가')} 터졌다!`); break;
+      case 'kwspend': if (e.effect !== 'burst') L(e.steal ? `${j(e.who, '은', '는')} 상대가 쌓은 ${j(e.name, '을', '를')} 되받아 썼다!` : `${j(e.who, '은', '는')} ${e.name} ${e.n}개를 거둬들였다!`); break;
       case 'endure': L(`${j(e.who, '은', '는')} 간신히 버텼다!`); break;
       case 'passive': L(`${e.who}의 「${e.name}」${e.msg ? ` — ${e.msg}` : ''}`); break;
       case 'protect': L(e.ok ? `${j(e.who, '은', '는')} 방어 태세를 굳혔다.` : '자세를 잡기도 전에 틈을 내줬다.'); break;

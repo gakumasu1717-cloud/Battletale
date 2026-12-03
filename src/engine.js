@@ -8,7 +8,8 @@
 //  - terrain, initiative (ambush) and intel (how much you know) come from the story
 // Physical layer: optional timing grades for the player's attacks and defenses.
 import { STATUS, DERIVED, TRAITS, derive, inferItem, elementId, stageKey, typeIn, typesFor } from './catalog.js';
-import { evalPassive, SKILL_FX_HOOKS } from './passive.js';
+import { kwDef, normalizeKeywords } from './keywords.js';
+import { KEYWORD_HOOKS, evalPassive, SKILL_FX_HOOKS } from './passive.js';
 import { makeRng, clamp, clone, norm, pct, num } from './util.js';
 
 const STAGE_MIN = -4, STAGE_MAX = 4;
@@ -32,6 +33,7 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
     f.stages = {};
     f.cds = {};
     f.pstate = {};
+    f.kw = {};
     f.guard = false;
     f.down = f.hp <= 0;
     f.out = null;
@@ -94,12 +96,130 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
     intents: {},
     format: format === 'singles' ? 'singles' : 'multi',
     customPassives: customPassives !== false,
+    keywords: normalizeKeywords(profile.keywords),
   };
   for (const t of (terrain ?? []).slice(0, 4)) applyTerrain(b, t);
   b.startEvents = [];
   for (const f of b.fighters.filter(onField)) entryTrait(b, f, b.startEvents);
   planIntents(b);
   return b;
+}
+
+/* ---------- World keywords (src/keywords.js): stacks on a fighter, f.kw = { name: count } ---------- */
+/** Keywords a fighter actually plays with: those its skills mention. Only they build by themselves. */
+export const kwOwned = (b, f) => (b?.keywords ?? []).filter(d => (f?.skills ?? []).some(k => k.kw?.key === d.name));
+export const kwCount = (f, name) => Number(f?.kw?.[name] ?? 0) || 0;
+/** Whose stacks a spending skill uses: the keyword's usual holder unless the skill says otherwise. */
+const kwFrom = (d, kw) => kw.from ?? (d.holder === 'self' ? 'self' : 'target');
+/** Power a spending skill gets from the stacks it is about to use. */
+export function kwPowerMul(b, a, t, skill) {
+  const kw = skill?.kw;
+  if (kw?.role !== 'spend' || kw.effect !== 'power') return 1;
+  const d = kwDef(b?.keywords, kw.key);
+  if (!d) return 1;
+  return Math.min(1.8, 1 + kwCount(kwFrom(d, kw) === 'self' ? a : t, d.name) * 0.18 * d.power);
+}
+function kwChange(b, holder, d, delta, src, ev) {
+  if (!active(holder) || !d || !delta) return 0;
+  holder.kw ??= {};
+  const before = kwCount(holder, d.name);
+  const now = clamp(before + delta, 0, d.max);
+  if (now === before) return 0;
+  if (now) holder.kw[d.name] = now; else delete holder.kw[d.name];
+  ev.push({ t: 'kw', who: holder.name, name: d.name, delta: now - before, now, max: d.max, src: src?.name ?? holder.name });
+  if (d.at === 'full' && delta > 0 && now >= d.max && !b._kwBusy) kwBurst(b, holder, d, src, ev);
+  return now - before;
+}
+/** Automatic build-up: once per turn for each keyword and holder, so multi-hits and area moves cannot flood it. */
+function kwAuto(b, owner, on, ev, { target = null, element = null } = {}) {
+  if (!b.keywords?.length || !active(owner)) return;
+  for (const d of kwOwned(b, owner)) {
+    if (d.on !== on) continue;
+    if (d.element && on === 'hit' && norm(elementId(d.element)) !== norm(elementId(element ?? 'none'))) continue;
+    const holder = d.holder === 'self' ? owner : target;
+    if (!holder || (d.holder === 'target' && holder.side === owner.side)) continue;
+    const mark = (owner._kwAuto ??= {});
+    const key = d.name + '>' + holder.id;
+    if (mark[key]) continue;
+    mark[key] = 1;
+    kwChange(b, holder, d, 1, owner, ev);
+  }
+}
+/** A keyword going off. The stacks are used up; its own code decides what happens, else its template effect. */
+function kwBurst(b, holder, d, src, ev) {
+  const n = kwCount(holder, d.name);
+  if (!n || b._kwBusy) return;
+  b._kwBusy = true;
+  try {
+    delete holder.kw[d.name];
+    ev.push({ t: 'kwburst', who: holder.name, name: d.name, n, src: src?.name ?? holder.name });
+    const foe = src && src !== holder ? src : foesOf(b, holder)[0] ?? null;
+    if (d.code && b.customPassives !== false) {
+      const rng = makeRng(`${b.seed}:kw:${b.turn}:${holder.id}:${d.name}:${ev.length}`);
+      const r = runCoded('onBurst', b, holder, { target: foe, stacks: n, spent: n }, rng, ev, { name: d.name, code: d.code, enabled: true, keyword: d });
+      if (r) return;
+    }
+    const part = (n / d.max) * d.power;
+    const winner = d.holder === 'self' ? holder : src ?? holder;   // who profits from it
+    if (d.burst === 'damage') kwHurt(b, d.holder === 'self' ? foe : holder, winner, d.amount * part, d.name, ev);
+    else if (d.burst === 'heal') kwHeal(b, winner, d.amount * part, ev);
+    else if (d.burst === 'sp') winner.sp = Math.min(winner.maxSp, winner.sp + Math.round(winner.maxSp * d.amount * part / 100));
+    else if (d.burst === 'shield') addStatus(winner, { id: 'shield', turns: 2 }, ev, winner);
+    else if (d.burst === 'vulnerable') addStatus(d.holder === 'self' ? foe : holder, { id: 'vulnerable', turns: 2 }, ev, winner);
+    else if (d.burst === 'haste') kwStage(winner, 'spd', 1, ev);
+    else if (d.burst === 'slow') kwStage(d.holder === 'self' ? foe : holder, 'spd', -1, ev);
+  } finally { b._kwBusy = false; }
+}
+function kwHurt(b, t, src, pctHp, label, ev) {
+  if (!active(t)) return;
+  const cap = t.isBoss || t.threat === 'boss' ? 7 : 14;
+  const use = Math.min(pctHp, Math.max(0, cap - (t._kwHurtTurn ?? 0)));
+  if (use <= 0) return;
+  t._kwHurtTurn = (t._kwHurtTurn ?? 0) + use;
+  const mul = (t.side === 'enemy' ? b.dealMul : b.takeMul) ?? 1;
+  const dmg = Math.round(t.maxHp * use / 100 * mul);
+  if (dmg > 0) applyDamage(b, src ?? t, t, dmg, ev, { label, _fromPassive: true });
+}
+function kwHeal(b, f, pctHp, ev) {
+  const use = Math.min(pctHp, Math.max(0, 25 - (f._pHealTurn ?? 0)));
+  if (use <= 0 || !active(f)) return;
+  f._pHealTurn = (f._pHealTurn ?? 0) + use;
+  heal(f, Math.max(1, Math.round(f.maxHp * use / 100)), ev);
+}
+function kwStage(f, key, delta, ev) {
+  if (!active(f)) return;
+  const before = f.stages[key] ?? 0;
+  f.stages[key] = clamp(before + delta, STAGE_MIN, STAGE_MAX);
+  if (f.stages[key] !== before) ev.push({ t: 'stage', who: f.name, stat: key, delta: f.stages[key] - before });
+}
+/** What a used skill does with its keyword, after it resolved. `landed`: targets an attack connected with (or a non-attack reached). */
+function kwSkill(b, f, skill, landed, ev) {
+  const kw = skill.kw;
+  const d = kw && kwDef(b.keywords, kw.key);
+  if (!d || !active(f)) return;
+  const attack = ['physical', 'magic'].includes(skill.kind);
+  if (attack && !landed.length) return;
+  const foes = landed.filter(t => t.side !== f.side);
+  if (kw.role === 'gain' || kw.role === 'amp') {
+    const holders = d.holder === 'self' ? [f] : foes.length ? foes : attack ? [] : foesOf(b, f).slice(0, 1);
+    for (const h of holders) if (kw.role === 'gain' || kwCount(h, d.name) > 0) kwChange(b, h, d, kw.n, f, ev);
+    return;
+  }
+  const from = kwFrom(d, kw);
+  const pool = from === 'self' ? [f] : foes.length ? foes : attack ? [] : foesOf(b, f).slice(0, 1);
+  let total = 0;
+  for (const h of pool) {
+    const n = kwCount(h, d.name);
+    if (!n) continue;
+    total += n;
+    ev.push({ t: 'kwspend', who: f.name, target: h.name, name: d.name, n, effect: kw.effect, ...(from === 'self' && d.holder === 'target' ? { steal: true } : {}) });
+    if (kw.effect === 'burst') kwBurst(b, h, d, f, ev); else delete h.kw[d.name];
+  }
+  if (!total) return;
+  if (kw.effect === 'heal') kwHeal(b, f, total * 3 * d.power, ev);
+  else if (kw.effect === 'sp') { const g = Math.round(f.maxSp * Math.min(30, total * 5) * d.power / 100); f.sp = Math.min(f.maxSp, f.sp + g); if (g) ev.push({ t: 'sp', who: f.name, amount: g }); }
+  else if (kw.effect === 'shield' && total >= 2) addStatus(f, { id: 'shield', turns: 2 }, ev, f);
+  else if (kw.effect === 'haste' && total >= 2) kwStage(f, 'spd', 1, ev);
 }
 
 export const POKEMON_DAMAGE = 0.68;
@@ -129,9 +249,11 @@ function triggerPassive(hook, b, f, extra, rng, ev) {
   if (f.customPassive?.enabled) sources.push(f.customPassive);
   const sk = extra?.skill;
   if (sk?.customFx?.enabled && SKILL_FX_HOOKS.includes(hook) && (f.skills ?? []).some(k => k.name === sk.name)) sources.push({ ...sk.customFx, name: sk.customFx.name || sk.name });
+  // World keywords with code of their own act through whoever holds the stacks.
+  if (f.kw && KEYWORD_HOOKS.includes(hook)) for (const d of b.keywords ?? []) if (d.code && kwCount(f, d.name)) sources.push({ name: d.name, code: d.code, enabled: true, keyword: d, stacks: kwCount(f, d.name) });
   let out = null;
   for (const cp of sources) {
-    const r = runCoded(hook, b, f, extra, rng, ev, cp);
+    const r = runCoded(hook, b, f, cp.keyword ? { ...extra, stacks: cp.stacks } : extra, rng, ev, cp);
     if (!r) continue;
     out = out ? { ops: { ...r.ops, dmgMul: out.ops.dmgMul * r.ops.dmgMul, dmgFlatPct: out.ops.dmgFlatPct + r.ops.dmgFlatPct }, willEndure: out.willEndure || r.willEndure } : r;
   }
@@ -158,8 +280,10 @@ function runCoded(hook, b, f, extra, rng, ev, cp) {
   const willStatus = ops.statuses.length > 0 && (f._pStatusTurn ?? 0) < 2;
   const willCounter = hook === 'afterHit' && ops.counterPct > 0 && (f._pCounterTurn ?? 0) < 20 && extra?.attacker && extra.attacker !== f && active(extra.attacker);
   const willLog = ops.logs.length > 0;
+  const willKw = ops.kws.length > 0 && !b._kwBusyCode;
+  const willHurt = ops.hurtPct > 0 && !!cp.keyword;
 
-  if (hasDmgMod || willEndure || willHeal || willSp || willStage || willStatus || willCounter || willLog) {
+  if (hasDmgMod || willEndure || willHeal || willSp || willStage || willStatus || willCounter || willLog || willHurt) {
     ev.push({ t: 'passive', who: f.name, name: cp.name || '고유 특성', msg: ops.logs.join(' · ') });
   }
 
@@ -219,6 +343,24 @@ function runCoded(hook, b, f, extra, rng, ev, cp) {
       const cdmg = Math.max(1, Math.round(extra.attacker.maxHp * usePct / 100));
       applyDamage(b, f, extra.attacker, cdmg, ev, { label: cp.name || '반격', _fromPassive: true, rng });
     }
+  }
+  // Coded changes to world keywords: at most 4 stacks moved per fighter and turn, and never a chain of bursts from code.
+  if (willKw) {
+    for (const k of ops.kws) {
+      const d = kwDef(b.keywords, k.name);
+      const r = k.who === 'self' ? f : extra?.target ?? extra?.attacker ?? null;
+      const left = 4 - (f._pKwTurn ?? 0);
+      if (!d || !r || left <= 0) continue;
+      const delta = clamp(k.delta, -left, left);
+      f._pKwTurn = (f._pKwTurn ?? 0) + Math.abs(delta);
+      b._kwBusyCode = true;
+      try { kwChange(b, r, d, delta, f, ev); } finally { delete b._kwBusyCode; }
+    }
+  }
+  if (willHurt) {
+    const foe = extra?.target ?? extra?.attacker ?? foesOf(b, f)[0] ?? null;
+    if (cp.keyword.holder === 'self') kwHurt(b, foe, f, ops.hurtPct * cp.keyword.power, cp.name, ev);
+    else kwHurt(b, f, foe, ops.hurtPct * cp.keyword.power, cp.name, ev);
   }
   return { ops, willEndure };
 }
@@ -367,6 +509,12 @@ export function rawDamage(b, a, t, skill, { rand = 0.925, crit = false, aoe = fa
   if (t.statuses.some(s => s.id === 'vulnerable')) dmg *= STATUS.vulnerable.dmgIn;
   if (a.statuses.some(s => s.id === 'fear')) dmg *= STATUS.fear.dmgOut;
   if (bonusMet(a, t, skill)) dmg *= skill.bonusIf.mul;
+  if (b.keywords?.length) {
+    dmg *= kwPowerMul(b, a, t, skill);
+    let kwMul = 0;
+    for (const d of b.keywords) kwMul += (kwCount(t, d.name) * d.dmgIn + kwCount(a, d.name) * d.dmgOut) / 100 * d.power;
+    dmg *= 1 + clamp(kwMul, -0.25, 0.3);
+  }
   if (skill.scaleStages) dmg *= stageScaleMul(b, a, t, skill);
   if (t.trait === 'vanguard' && t.row === 'front') dmg *= 0.8;
   if (a.trait === 'opportunist' && t.statuses.some(s => !STATUS[s.id]?.good && s.id !== 'mark')) dmg *= 1.25;
@@ -515,7 +663,7 @@ export function resolveTurn(input, commands = [], { inventory = [], attackName =
   }
   if (b.status === 'active' && b.format === 'singles') replaceFainted(b, ev);
   for (const f of b.fighters) {
-    f.guard = false; delete f.defense; delete f._pHealTurn; delete f._pSpTurn; delete f._pStageTurn; delete f._pStatusTurn; delete f._pCounterTurn; delete f._pFlatTurn; if (f.stunnedThisTurn) delete f.stunnedThisTurn;
+    f.guard = false; delete f.defense; delete f._pHealTurn; delete f._pSpTurn; delete f._pStageTurn; delete f._pStatusTurn; delete f._pCounterTurn; delete f._pFlatTurn; delete f._pKwTurn; delete f._kwHurtTurn; delete f._kwAuto; if (f.stunnedThisTurn) delete f.stunnedThisTurn;
     if (!f.protectedNow) f.protectChain = 0;
     delete f.protectedNow; delete f.protect;
   }
@@ -562,6 +710,7 @@ function act(b, f, a, rng, ev, inv, attackName) {
       const gain = Math.round(f.maxSp * 0.05);
       f.sp = Math.min(f.maxSp, f.sp + gain);
       ev.push({ t: 'defend', who: f.name, sp: gain, auto: !!a.auto });
+      kwAuto(b, f, 'guard', ev);
       return;
     }
     case 'wait': ev.push({ t: 'wait', who: f.name, why: a.why ?? '' }); return;
@@ -695,8 +844,14 @@ function useSkill(b, f, skill, wanted, rng, ev, cmd = {}, { released = false } =
   }
   if (!targets.length) { ev.push({ t: 'notarget', who: f.name }); return; }
   const aoe = ['enemies', 'allies'].includes(skill.target);
-  try { targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe); }
+  const landedOn = [];
+  try { targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe, landedOn); }
   finally {
+    if (b.keywords?.length && b.status === 'active') {
+      if (!skill.basic && f.lastSkill && f.lastSkill !== skill.name) kwAuto(b, f, 'variety', ev);
+      if (!skill.basic) f.lastSkill = skill.name;
+      kwSkill(b, f, skill, landedOn, ev);
+    }
     if (active(f) && skill.selfStages) applyStages(b, f, f, skill.selfStages, ev, { force: true });
     if (active(f) && skill.selfHeal) heal(f, Math.round(f.maxHp * skill.selfHeal / 100), ev);
     if (active(f) && skill.move && b.format !== 'singles' && f.row !== skill.move) {
@@ -729,10 +884,11 @@ function pivotOut(b, f, ev) {
   entryTrait(b, to, ev);
 }
 
-function targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe) {
+function targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe, landedOn = []) {
 
   for (const t of targets) {
     if (!active(f)) break;
+    if (!['physical', 'magic'].includes(skill.kind)) landedOn.push(t);
     switch (skill.kind) {
       case 'physical': case 'magic': {
         let landed = 0, dealt = 0;
@@ -741,7 +897,7 @@ function targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe) {
         if (comboHit) ev.push({ t: 'combo', who: f.name, target: t.name, skill: skill.name, cond: skill.bonusIf, mul: skill.bonusIf.mul });
         for (let h = 0; h < skill.hits && active(t) && active(f); h++) {
           const grade = cmd.grades?.[h] ?? cmd.grades?.[0] ?? null;
-          if (grade !== 'perfect' && !rng.chance(hitChance(f, t, skill))) { ev.push({ t: 'miss', who: f.name, target: t.name }); continue; }
+          if (grade !== 'perfect' && !rng.chance(hitChance(f, t, skill))) { ev.push({ t: 'miss', who: f.name, target: t.name }); kwAuto(b, t, 'dodge', ev, { target: f }); continue; }
           const crit = grade === 'perfect' || (grade !== 'miss' && rng.chance(critChance(f, t, skill)));
           const { eff, mul: effMul } = elementMul(t, skill.element, b);
           let dmg = eff === 'immune' ? 0 : rawDamage(b, f, t, skill, { rand: rng.range(0.85, 1), crit, aoe: skill.target === 'enemies' }) * (GRADE_ATTACK[grade] ?? 1);
@@ -805,10 +961,16 @@ function targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe) {
             }
           }
           landed++; dealt += dmg;
+          if (dmg > 0 && t.side !== f.side) {
+            kwAuto(b, f, 'hit', ev, { target: t, element: skill.element });
+            if (crit) kwAuto(b, f, 'crit', ev, { target: t });
+            kwAuto(b, t, 'hurt', ev, { target: f });
+          }
           if (skill.drain && dmg) heal(f, Math.round(dmg * skill.drain), ev, { drain: true });
           if (active(f)) triggerPassive('afterAttack', b, f, { target: t, skill, dmg, crit, eff, effMul, ko: !active(t), hit: h }, rng, ev);
           if (dmg > 0 && active(t)) triggerPassive('afterHit', b, t, { attacker: f, target: f, skill, dmg, crit, eff, effMul, ko: false, hit: h }, rng, ev);
         }
+        if (landed) landedOn.push(t);
         if (landed && comboHit && skill.bonusIf.consume) {
           const i = skill.bonusIf.status === 'any' ? t.statuses.findIndex(s => !STATUS[s.id]?.good) : t.statuses.findIndex(s => s.id === skill.bonusIf.status);
           if (i >= 0) { const [gone] = t.statuses.splice(i, 1); ev.push({ t: 'consume', who: t.name, status: gone.id }); }
@@ -913,7 +1075,7 @@ function applyDamage(b, src, t, dmg, ev, { crit = false, eff = null, label = nul
     }
   }
   if (t.hp <= 0) {
-    t.down = true; t.statuses = []; t.stages = {}; t.charging = null;
+    t.down = true; t.statuses = []; t.stages = {}; t.charging = null; t.kw = {};
     ev.push({ t: 'down', who: t.name, side: t.side, ...(t.lines?.ko ? { line: t.lines.ko } : {}) });
     const pRng = rng ?? makeRng(`${b.seed}:ko:${b.turn}:${t.id}`);
     // Avenger: the first fall on their side fires them up.
@@ -1146,6 +1308,7 @@ function upkeep(b, f, ev, rng) {
     }
   }
   if (active(f)) triggerPassive('turnEnd', b, f, {}, rng, ev);
+  for (const d of b.keywords ?? []) if (d.decay && kwCount(f, d.name)) { const n = Math.max(0, kwCount(f, d.name) - d.decay); if (n) f.kw[d.name] = n; else delete f.kw[d.name]; ev.push({ t: 'kw', who: f.name, name: d.name, delta: -d.decay, now: n, max: d.max, src: f.name, fade: true }); }
   for (const k of Object.keys(f.cds)) { f.cds[k] -= 1; if (f.cds[k] <= 0) delete f.cds[k]; }
   f.sp = Math.min(f.maxSp, f.sp + Math.round(f.maxSp * 0.05) + 1);
 }
@@ -1270,7 +1433,7 @@ export function aiChoose(b, f, rng, attackName = '기본 공격') {
         break;
       }
     }
-    if (o) options.push({ type: 'skill', skill: s.name, ...o });
+    if (o) { o.score += kwScore(b, f, s, o.target ? byId(b, o.target) : foes[0]); options.push({ type: 'skill', skill: s.name, ...o }); }
   }
   // Resource play: when the move that matters is just out of reach, take a breath instead of poking.
   {
@@ -1312,6 +1475,26 @@ export function aiChoose(b, f, rng, attackName = '기본 공격') {
   const near = options.filter(o => o.score >= top.score - Math.abs(top.score) * 0.3);
   const pick = rng.chance(sharp) || near.length < 2 ? top : rng.pick(near) ?? top;
   return pick;
+}
+
+/** How much the AI values what a skill does with its keyword right now (spent power is already in the damage estimate). */
+function kwScore(b, f, s, t) {
+  const kw = s.kw;
+  const d = kw && kwDef(b.keywords, kw.key);
+  if (!d) return 0;
+  const foe = t && t.side !== f.side ? t : foesOf(b, f)[0];
+  if (kw.role !== 'spend') {
+    const n = kwCount(d.holder === 'self' ? f : foe, d.name);
+    if (kw.role === 'amp' && !n) return -8;
+    if (n >= d.max) return -4;
+    const set = d.at === 'full' && n + kw.n >= d.max ? 26 : 8 + kw.n * 4;
+    return ['physical', 'magic'].includes(s.kind) ? set : Math.min(6, set);   // a whole turn spent only on setting up is dear
+  }
+  const n = kwCount(kwFrom(d, kw) === 'self' ? f : foe, d.name);
+  const full = n / d.max;
+  if (kw.effect === 'power') return n >= d.max - 1 ? 10 : n === 1 ? -6 : 0;   // let it grow before cashing in
+  if (!n) return -2;
+  return { burst: 22 * full, heal: (1 - f.hp / f.maxHp) * 45 * full, sp: f.sp < f.maxSp * 0.4 ? 18 * full : 2, shield: n >= 2 ? 16 : 0, haste: n >= 2 ? 10 : 0 }[kw.effect] ?? 0;
 }
 
 /* ---------- Results ---------- */
