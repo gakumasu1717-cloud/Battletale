@@ -9,6 +9,7 @@
 // Physical layer: optional timing grades for the player's attacks and defenses.
 import { STATUS, DERIVED, TRAITS, derive, inferItem, elementId, stageKey, typeIn, typesFor } from './catalog.js';
 import { kwDef, normalizeKeywords } from './keywords.js';
+import { normalizeField, tideOf, thingOf, spotOf, thingBlocked, helpsSelf, TIDE_UP, TIDE_DOWN } from './field.js';
 import { KEYWORD_HOOKS, evalPassive, SKILL_FX_HOOKS } from './passive.js';
 import { makeRng, clamp, clone, norm, pct, num } from './util.js';
 
@@ -22,7 +23,7 @@ export const GRADE_ATTACK = { perfect: 1.0, good: 1, miss: 0.75 };       // perf
 export const GRADE_DEFENSE = { perfect: 0, good: 0.6, miss: 1.1 };
 
 /* ---------- Battle creation ---------- */
-export function createBattle({ party = [], allies = [], enemies = [], profile, seed, place = '', flee = true, length = 1, title = '', terrain = [], initiative = 'normal', format = 'multi', aiLevel = 'hard', costScale = 1, dealMul = 1, takeMul = 1, customPassives = true }) {
+export function createBattle({ party = [], allies = [], enemies = [], profile, seed, place = '', flee = true, length = 1, title = '', terrain = [], initiative = 'normal', format = 'multi', aiLevel = 'hard', costScale = 1, dealMul = 1, takeMul = 1, customPassives = true, field = null }) {
   const fighters = [];
   const add = (sheet, side, persistent) => {
     const f = clone(sheet);
@@ -97,7 +98,9 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
     format: format === 'singles' ? 'singles' : 'multi',
     customPassives: customPassives !== false,
     keywords: normalizeKeywords(profile.keywords),
+    field: field ? { ...normalizeField(field), since: 1 } : null,
   };
+  if (b.field && !b.field.things) b.field = null;
   for (const t of (terrain ?? []).slice(0, 4)) applyTerrain(b, t);
   b.startEvents = [];
   for (const f of b.fighters.filter(onField)) entryTrait(b, f, b.startEvents);
@@ -220,6 +223,138 @@ function kwSkill(b, f, skill, landed, ev) {
   else if (kw.effect === 'sp') { const g = Math.round(f.maxSp * Math.min(30, total * 5) * d.power / 100); f.sp = Math.min(f.maxSp, f.sp + g); if (g) ev.push({ t: 'sp', who: f.name, amount: g }); }
   else if (kw.effect === 'shield' && total >= 2) addStatus(f, { id: 'shield', turns: 2 }, ev, f);
   else if (kw.effect === 'haste' && total >= 2) kwStage(f, 'spd', 1, ev);
+}
+
+/* ---------- Battlefield (src/field.js) ---------- */
+const tideHit = (key, skill) => {
+  if (!key) return false;
+  const pow = (skill.power ?? 0) * (skill.hits ?? 1);
+  if (key === 'light') return pow <= 60;
+  if (key === 'heavy') return pow >= 75;
+  if (key === 'melee' || key === 'ranged') return (skill.range ?? 'melee') === key;
+  if (key === 'physical' || key === 'magic') return skill.kind === key;
+  return key.startsWith('el:') && norm(elementId(key.slice(3))) === norm(elementId(skill.element ?? 'none'));
+};
+/** What the field does to this attack right now: the turn's tide, and the spots both sides hold. */
+export function fieldMul(b, a, t, skill) {
+  if (!b?.field) return 1;
+  const tide = tideOf(b);
+  let m = tide ? (tideHit(tide.up, skill) ? TIDE_UP : 1) * (tideHit(tide.down, skill) ? TIDE_DOWN : 1) : 1;
+  const mine = spotOf(b, a), theirs = spotOf(b, t);
+  if (mine) m *= 1 + mine.out / 100;
+  if (theirs && t !== a) m *= 1 - theirs.in / 100;
+  return m;
+}
+function useField(b, f, a, rng, ev) {
+  const t = thingOf(b, a.thing);
+  const why = thingBlocked(b, f, t);
+  if (why) {
+    // Someone was faster: the turn is not lost, the fighter falls back on a plain attack.
+    ev.push({ t: 'fieldlate', who: f.name, name: String(a.thing ?? '').slice(0, 14), why });
+    return useSkill(b, f, basicAttack(f, b.attackName), a.target, rng, ev, a);
+  }
+  if (t.kind === 'spot') {
+    const old = spotOf(b, f);
+    if (old) old.owner = null;
+    t.owner = f.id;
+    f.guard = true;
+    ev.push({ t: 'fielduse', who: f.name, name: t.name, kind: 'spot', side: f.side });
+    return;
+  }
+  t.used = true;
+  const pool = foesOf(b, f);
+  const want = findFighter(b, a.target, { side: f.side === 'ally' ? 'enemy' : 'ally' });
+  const list = helpsSelf(t) ? [f] : t.area ? pool : [pool.includes(want) ? want : pool.slice().sort((x, y) => x.hp - y.hp)[0]].filter(Boolean);
+  ev.push({ t: 'fielduse', who: f.name, name: t.name, kind: 'object', side: f.side, effect: t.effect, targets: list.map(x => x.name) });
+  for (const r of list) {
+    if (!active(r)) continue;
+    if (t.effect === 'heal') { heal(r, Math.round(r.maxHp * t.amount / 100), ev); continue; }
+    if (t.effect === 'shield') { addStatus(r, { id: 'shield', turns: 2 }, ev, f); continue; }
+    if (t.effect === 'slow') { kwStage(r, 'spd', -1, ev); applyDamage(b, f, r, fieldDamage(b, f, r, 4, t), ev, { label: t.name, rng }); continue; }
+    if (t.effect !== 'damage') { applyDamage(b, f, r, fieldDamage(b, f, r, 5, t), ev, { label: t.name, rng }); if (active(r) && (t.effect !== 'stun' || rng.chance(0.5))) addStatus(r, { id: t.effect, turns: t.effect === 'stun' ? 1 : 2 }, ev, f); continue; }
+    let pctHp = t.area && list.length > 1 ? t.amount * 0.75 : t.amount;
+    const d = t.react ? kwDef(b.keywords, t.react) : null;
+    const n = d ? kwCount(r, d.name) : 0;
+    if (n >= 2) { delete r.kw[d.name]; pctHp *= 1.5; ev.push({ t: 'react', who: r.name, name: t.name, kw: d.name, n, src: f.name }); }
+    applyDamage(b, f, r, fieldDamage(b, f, r, pctHp, t), ev, { label: t.name, element: t.element ?? null, rng });
+  }
+}
+/**
+ * Worth about as much as a good move of the one using it (free of cost, once), kept within a band of the target's max HP
+ * so it fits short and long fights alike; less on bosses and against clearly stronger foes.
+ */
+function fieldDamage(b, f, t, pctHp) {
+  const gap = avgDerived(f) < avgDerived(t) * 0.6 ? 0.6 : 1;
+  const mul = (t.side === 'enemy' ? b.dealMul : b.takeMul) ?? 1;
+  if (!mul) return 0;
+  const band = t.maxHp * pctHp / 100 * mul;
+  const base = clamp(estimate({ ...b, field: null }, f, t, basicAttack(f)) * pctHp / 6.5, band * 0.6, band * 2);
+  return Math.max(1, Math.round(base * (t.threat === 'boss' ? 0.6 : 1) * gap));
+}
+/** A heavy blow throws the one holding a spot off it. */
+function knockOff(b, src, t, dmg, ev) {
+  const s = b.field && src && src.side !== t.side && dmg >= t.maxHp * 0.24 ? spotOf(b, t) : null;
+  if (s) { s.owner = null; ev.push({ t: 'spotlost', who: t.name, name: s.name, by: src.name }); }
+}
+function fieldTurnEnd(b, ev, rng) {
+  const fd = b.field;
+  if (!fd || b.status !== 'active') return;
+  for (const s of fd.things) if (s.kind === 'spot' && s.owner && !onField(byId(b, s.owner))) s.owner = null;
+  let shift = !fd.shifted && !!fd.next && b.fighters.some(f => f.threat !== 'minion' && !f.down && f.hp <= f.maxHp * 0.5);
+  if (fd.timer) {
+    fd.timer.left -= 1;
+    if (fd.timer.left > 0) ev.push({ t: 'timer', name: fd.timer.name, left: fd.timer.left });
+    else {
+      const tm = fd.timer;
+      fd.timer = null;
+      ev.push({ t: 'blast', name: tm.name });
+      if (tm.amount) for (const f of b.fighters.filter(onField)) {
+        if (f.guard || (tm.safe && spotOf(b, f)?.name === tm.safe)) { ev.push({ t: 'blastsafe', who: f.name, name: tm.name }); continue; }
+        const mul = (f.side === 'enemy' ? b.dealMul : b.takeMul) ?? 1;
+        // The field never finishes anyone off by itself.
+        const dmg = Math.min(f.hp - 1, Math.round(f.maxHp * tm.amount / 100 * mul * (f.threat === 'boss' ? 0.7 : 1)));
+        if (dmg > 0) applyDamage(b, f, f, dmg, ev, { label: tm.name, rng });
+      }
+      if (fd.next && !fd.shifted) shift = true;
+    }
+  }
+  if (shift) {
+    Object.assign(fd, fd.next, { next: null, shifted: true, since: b.turn + 1 });
+    ev.push({ t: 'shift', desc: fd.desc });
+  }
+}
+const FIELD_STATUS = { blind: 16, stun: 22, burn: 14, bleed: 14, vulnerable: 18 };
+/** The AI's view of the field: what each thing is worth this turn, and whether something is about to hit everyone. */
+function fieldOptions(b, f, hard) {
+  const out = [];
+  const foes = foesOf(b, f), hpRate = f.hp / f.maxHp;
+  const tm = b.field.timer;
+  const soon = tm && tm.left === 1 && tm.amount;
+  for (const t of b.field.things) {
+    if (thingBlocked(b, f, t)) continue;
+    // One of us going for it is enough.
+    if (Object.entries(b.intents ?? {}).some(([id, it]) => id !== f.id && it.type === 'field' && it.thing === t.name && byId(b, id)?.side === f.side)) continue;
+    let score = 0, target = null;
+    if (t.kind === 'spot') {
+      if (spotOf(b, f)) continue;
+      score = 22 + t.out + (hpRate > 0.3 ? 6 : -10) + (soon && tm.safe === t.name ? tm.amount * 2.5 : 0) - (b.turn > 6 ? 8 : 0);
+      if (foes.some(x => x.charging)) score += 14;
+    } else if (t.effect === 'heal') score = hpRate < 0.6 ? (1 - hpRate) * 70 : 0;
+    else if (t.effect === 'shield') score = foes.some(x => x.charging) ? 40 : hpRate < 0.6 ? 26 : 8;
+    else {
+      const list = t.area ? foes : [foes.slice().sort((x, y) => x.hp - y.hp)[0]].filter(Boolean);
+      target = list[0]?.id ?? null;
+      for (const x of list) {
+        const n = t.react ? kwCount(x, t.react) : 0;
+        const dmg = fieldDamage(b, f, x, t.effect === 'damage' ? t.amount * (n >= 2 ? 1.5 : 1) : 5);
+        score += Math.min(1, dmg / Math.max(1, x.hp)) * 100 + (dmg >= x.hp ? 35 : 0) + (FIELD_STATUS[t.effect] ?? 0) + (t.effect === 'slow' && stat(x, 'spd') > stat(f, 'spd') ? 14 : 0) + (x.charging && t.effect === 'stun' ? 25 : 0);
+      }
+      if (!t.area) score += 4;
+    }
+    if (score > 0) out.push({ type: 'field', thing: t.name, target, score: hard ? score : score * 0.7 });
+  }
+  if (soon && !f.guard && !(tm.safe && spotOf(b, f)?.name === tm.safe)) out.push({ type: 'defend', score: tm.amount * 1.6 + (hpRate < 0.4 ? 14 : 0) + (foes.some(x => x.charging) ? 15 : 0) });
+  return out;
 }
 
 export const POKEMON_DAMAGE = 0.68;
@@ -509,6 +644,7 @@ export function rawDamage(b, a, t, skill, { rand = 0.925, crit = false, aoe = fa
   if (t.statuses.some(s => s.id === 'vulnerable')) dmg *= STATUS.vulnerable.dmgIn;
   if (a.statuses.some(s => s.id === 'fear')) dmg *= STATUS.fear.dmgOut;
   if (bonusMet(a, t, skill)) dmg *= skill.bonusIf.mul;
+  if (b.field) dmg *= fieldMul(b, a, t, skill);
   if (b.keywords?.length) {
     dmg *= kwPowerMul(b, a, t, skill);
     let kwMul = 0;
@@ -657,6 +793,7 @@ export function resolveTurn(input, commands = [], { inventory = [], attackName =
   // 4. End of turn upkeep.
   if (b.status === 'active') {
     for (const f of b.fighters.filter(onField)) upkeep(b, f, ev, rng);
+    fieldTurnEnd(b, ev, rng);
     // Benched fighters catch their breath too.
     for (const f of b.fighters.filter(x => x.bench && !x.down)) f.sp = Math.min(f.maxSp, f.sp + Math.round(f.maxSp * 0.05) + 1);
     checkEnd(b, ev);
@@ -699,6 +836,7 @@ function act(b, f, a, rng, ev, inv, attackName) {
     return;
   }
   switch (a.type) {
+    case 'field': return useField(b, f, a, rng, ev);
     case 'rest': {
       const gain = Math.round(f.maxSp * 0.15);
       f.sp = Math.min(f.maxSp, f.sp + gain);
@@ -1062,6 +1200,7 @@ function applyDamage(b, src, t, dmg, ev, { crit = false, eff = null, label = nul
   const before = t.hp;
   t.hp = Math.max(0, t.hp - dmg);
   ev.push({ t: 'hit', who: src.name, target: t.name, dmg, crit, eff, from: pct(before, t.maxHp), to: pct(t.hp, t.maxHp), hp: t.hp, maxHp: t.maxHp, label, guarded, grade });
+  if (dmg > 0) knockOff(b, src, t, dmg, ev);
   if (dmg > 0) {
     const sl = t.statuses.findIndex(s => s.id === 'sleep');
     if (sl >= 0 && t.hp > 0) { t.statuses.splice(sl, 1); ev.push({ t: 'wake', who: t.name }); }
@@ -1464,6 +1603,7 @@ export function aiChoose(b, f, rng, attackName = '기본 공격') {
       if (pick) options.push({ type: 'switch', target: pick.m.name, score: 999 });
     }
   }
+  if (b.field) options.push(...fieldOptions(b, f, hard));
   for (const o of options) {
     if (o.type !== 'skill') continue;
     const s = f.skills.find(x => x.name === o.skill);

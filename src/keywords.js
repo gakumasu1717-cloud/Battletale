@@ -160,7 +160,7 @@ export function kitSummary(sheet, defs) {
 }
 
 /* ---------- Deeds: how a fight was fought (the material for later growth) ---------- */
-export const DEED_KO = { comeback: '빈사에서 역전', flawless: '거의 다치지 않고 승리', breaker: '충전을 끊음', endure: '죽을 고비를 버팀', burst: '키워드를 터뜨림', spend: '키워드를 소비', steal: '상대가 쌓은 것을 되받음', variety: '여러 기술을 섞어 씀', oneTrick: '한 기술만 되풀이', upset: '더 강한 상대를 꺾음', defeat: '패배를 겪음' };
+export const DEED_KO = { comeback: '빈사에서 역전', flawless: '거의 다치지 않고 승리', breaker: '충전을 끊음', endure: '죽을 고비를 버팀', burst: '키워드를 터뜨림', spend: '키워드를 소비', steal: '상대가 쌓은 것을 되받음', variety: '여러 기술을 섞어 씀', oneTrick: '한 기술만 되풀이', field: '전장을 이용', fieldwin: '전장으로 승부를 냄', react: '키워드와 전장을 엮음', weather: '닥쳐온 위험을 버텨냄', upset: '더 강한 상대를 꺾음', defeat: '패배를 겪음' };
 /** Count one finished battle for the player. Pure: same history in, same deeds out. */
 export function deedsOf({ history = [], status, name, fighters = [], ratio = 1 }) {
   const ev = history.flatMap(h => h.events ?? []);
@@ -180,6 +180,11 @@ export function deedsOf({ history = [], status, name, fighters = [], ratio = 1 }
   add('burst', ev.filter(e => e.t === 'kwburst' && e.src === name).length);
   add('spend', ev.filter(e => e.t === 'kwspend' && e.who === name).length);
   add('steal', ev.filter(e => e.t === 'kwspend' && e.who === name && e.steal).length);
+  add('field', ev.filter(e => e.t === 'fielduse' && e.who === name).length);
+  add('react', ev.filter(e => e.t === 'react' && e.src === name).length);
+  add('weather', ev.filter(e => e.t === 'blastsafe' && e.who === name).length);
+  const lastHit = ev.filter(e => e.t === 'hit' && e.who === name && e.target !== name).at(-1);
+  if (won && lastHit?.label && ev.some(e => e.t === 'fielduse' && e.who === name && e.name === lastHit.label)) add('fieldwin');
   const names = mine.map(e => e.skill);
   if (new Set(names).size >= 4) add('variety');
   if (names.length >= 4 && new Set(names).size === 1) add('oneTrick');

@@ -4,6 +4,7 @@ import { STATUS, DERIVED_KO, DERIVED_USE, statRoles, formulaText, ELEMENT_KO, TH
 import { eventLines, pkLines, josa } from './narrate.js';
 import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf, kwColor } from './pkui.js';
 import { findFighter } from './engine.js';
+import { tideOf, tideText, thingText } from './field.js';
 import { kwText, kwRule, kitSummary, deedTotals, DEED_KO } from './keywords.js';
 import { THREAT_LABEL } from './engine.js';
 import { msgKey, profileOf, MODES, modeOf, allowedModes, LIMITS } from './game.js';
@@ -256,6 +257,8 @@ const SETTINGS = [
     { key: 'difficulty', basic: true, type: 'select', label: '난이도', options: [['easy', '쉬움 — 공정한 전투, 기습 없음, AI 가끔 실수'], ['normal', '기본 — 유저 편향 없음, 기습·지형에 대비'], ['hard', '어려움 — 강한 적·연계, 전술 없으면 돌파 불가'], ['nightmare', '악몽 — 약점 저격·기습·불리한 지형, AI 최상']], hint: '적 구성(보조모델)과 적 AI, 기습·지형 확률이 같이 바뀌어요' },
     { key: 'spCostScale', type: 'select', label: '기력 소모 배율', options: [['1', '×1.0 (가볍게)'], ['1.3', '×1.3 (기본)'], ['1.6', '×1.6 (빡빡하게)'], ['2', '×2.0 (매 턴 신중하게)']], hint: '기술 비용에 곱해져요. 잡몹은 기력 없이 싸우고, 엘리트·보스·도감 캐릭터만 기력을 써요.' },
     { key: 'showThreat', type: 'check', label: '위협도 표시' },
+    { key: 'length', type: 'select', label: '전투 길이', options: [['1', '지금처럼'], ['0.7', '조금 길게'], ['0.5', '길게'], ['0.35', '아주 길게']], hint: '피해 크기를 줄여 턴 수를 늘려요. 길수록 전장과 키워드가 중요해져요. 다음 전투부터 적용돼요.' },
+    { key: 'battlefield', type: 'check', label: '전장 사용', hint: '턴마다 바뀌는 흐름, 먼저 쓰는 물건, 차지하는 자리, 다가오는 위험이 전투에 들어가요. 다음 전투부터 적용돼요.' },
     { key: 'autoKeywords', type: 'check', label: '기초 설정 때 세계관 공용 키워드도 만들기', hint: '세계관과 인물을 훑어 전투 키워드 4~5개를 만들고 모의전으로 확인해요. 보조모델을 1~2번 더 불러요.' },
     { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 인물 한꺼번에 찾기에는 적용하지 않아요.' },
     { key: 'customPassives', type: 'check', label: '주요 캐릭터 고유 부가효과 스크립트 허용', hint: '보조모델이 코딩하고 보안 검증을 통과한 패시브를 채팅에서 켰을 때 실행해요. 코딩 능력이 충분한 중·상급 보조모델 권장' },
@@ -463,11 +466,12 @@ export function beginTurn() {
     charging: f.charging?.skill ?? null,
     side: f.side,
   }]));
+  api.ui.fieldStart = b.st.field ? structuredClone({ field: b.st.field, turn: b.st.turn, fighters: list.map(f => ({ id: f.id, name: f.name })) }) : null;
   api.ui.prevHp = Object.fromEntries(list.map(f => [f.name, Math.round(f.hp / Math.max(1, f.maxHp) * 100)]));
 }
 
 // Events that begin one fighter's action: each becomes its own step on screen.
-const STEP_START = new Set(['use', 'charge', 'switch', 'sendout', 'item', 'defend', 'rest', 'swap', 'scan', 'flee', 'skip', 'fallback', 'wait', 'stances', 'sact', 'surprised', 'staggered', 'confused', 'improv', 'overexert']);
+const STEP_START = new Set(['fielduse', 'fieldlate', 'blast', 'blocked', 'use', 'charge', 'switch', 'sendout', 'item', 'defend', 'rest', 'swap', 'scan', 'flee', 'skip', 'fallback', 'wait', 'stances', 'sact', 'surprised', 'staggered', 'confused', 'improv', 'overexert']);
 
 /**
  * Split a turn into on-screen steps (Pokémon double-battle style): each action shows its lines,
@@ -511,7 +515,7 @@ export function buildSteps(events, start = {}, { showRolls = null } = {}) {
   };
   for (const e of events) {
     if (e.t === 'turn') continue;
-    const continuesFallback = e.t === 'use' && cur?.events.at(-1)?.t === 'fallback' && cur.events.at(-1).who === e.who;
+    const continuesFallback = e.t === 'use' && ['fallback', 'fieldlate', 'blocked'].includes(cur?.events.at(-1)?.t) && cur.events.at(-1).who === e.who;
     const isFollowupSwap = e.t === 'swap' && (e.pulled || e.fromSkill);
     const isPivotSwitch = e.t === 'switch' && e.pivot;
     const startsUpkeep = (e.t === 'dot' || e.t === 'expire') && cur && !cur.upkeep;
@@ -775,11 +779,15 @@ function battleTab(s) {
     : inspRaw;
   const inspector = insp ? inspectHtml(insp, { b: b.st.b ?? b.st, profile: p, intel: insp.intel ?? 1, side: insp.side, intent: insp.side === 'enemy' && !insp.down ? M.intentText?.(b.st, insp) : '' }) : '';
   const mini = api.ui.compact ? miniStatus(V, b, p) : '';
+  // The field as it was when the turn began, while that turn is still playing back.
+  const fieldNow = stepping && ui.fieldStart ? ui.fieldStart : b.st;
+  const strip = fieldNow.field && !V.custom ? fieldStrip(fieldNow) : '';
+  for (const F of [...(V.foes ?? []), ...(V.allies ?? [])]) { const o = fieldNow.field?.things.find(t => t.kind === 'spot' && t.owner && fieldNow.fighters.find(x => x.id === t.owner)?.name === F.name); if (o) F.spot = o.name; }
   const showBox = talking || !V.custom; // the stealth map shows its own prompts
   V.place ??= b.place || '';
   // Cards layout: the message ticker sits between the enemy rows and the ally HUD.
   const inField = !api.ui.compact && !V.custom;
-  const stage = api.ui.compact ? mini : V.custom ?? (stageOn() ? stageScene : scene)(V, ctx, { box: showBox ? box : '' });
+  const stage = api.ui.compact ? mini : V.custom ?? (stageOn() ? stageScene : scene)(V, ctx, { box: strip + (showBox ? box : '') });
   const peekIt = ui.peek != null ? ui.menuItems?.[ui.peek] : null;
   const peekCard = peekIt && M.peek ? M.peek(b.st, peekIt, ctx) : null;
   const est = peekIt?.tags?.find(t => String(t.text ?? t).startsWith('≈'));
@@ -791,6 +799,15 @@ function battleTab(s) {
   const log = recent.length ? `<details class="pk-log" ${ui.logOpen ? 'open' : ''} data-log><summary>전투 기록</summary><div>${recent.map(l => `<div class="${l.startsWith('—') ? 'pk-log-t' : ''}">${l.startsWith('—') ? h(l) : inkLine(l, ink)}</div>`).join('')}</div></details>` : '';
   return `<div class="pk-wrap lr ${busy ? 'busy' : ''}">${head}${stage}${showBox && !inField ? box : ''}<div class="pk-actions ${busy ? 'off' : ''}">${menu}</div>${log}${inspector}${peeker}
     ${api.settings().playMode === 'chat' ? '<div class="bt-note">채팅 모드: 버튼은 입력창에 명령을 넣어요.</div>' : ''}</div>`;
+}
+
+/** The battlefield in two lines: this turn's and the next turn's tide, then what can be used or held and what is coming. */
+function fieldStrip(b) {
+  const f = b.field;
+  const now = tideOf(b), nx = tideOf(b, 1);
+  const who = id => b.fighters.find(x => x.id === id)?.name ?? '';
+  return `<div class="fd">${now ? `<div class="fd-tide"><b>${h(now.name)}</b><span>${h(tideText(now))}</span>${nx && f.tides.length > 1 ? `<small>다음 턴: ${h(nx.name)} · ${h(tideText(nx))}</small>` : ''}</div>` : f.desc ? `<div class="fd-tide"><b>${h(f.desc)}</b></div>` : ''}
+    <div class="fd-things">${f.things.map(t => `<span class="fd-t ${t.kind} ${t.used ? 'used' : ''} ${t.owner ? 'held' : ''}" title="${h(thingText(t))}" data-act="pk:tip" data-v="${h(`${t.name}: ${thingText(t)}`)}">${h(t.name)}${t.owner ? ` <b>${h(who(t.owner))}</b>` : t.kind === 'spot' ? ' <small>빈자리</small>' : ''}</span>`).join('')}${f.timer ? `<span class="fd-timer ${f.timer.left <= 1 ? 'soon' : ''}" title="${h(`방어하거나${f.timer.safe ? ` ${f.timer.safe}에 있으면` : ''} 피해 없음`)}" data-act="pk:tip" data-v="${h(`${f.timer.name}: 방어하거나${f.timer.safe ? ` ${f.timer.safe}에 있으면` : ''} 피해를 받지 않아요. 아니면 최대 HP ${f.timer.amount}% 피해.`)}">${h(f.timer.name)} <b>${f.timer.left <= 1 ? '이번 턴 끝' : `${f.timer.left}턴`}</b>${f.timer.safe ? ` <small>안전: ${h(f.timer.safe)}</small>` : ''}</span>` : ''}</div></div>`;
 }
 
 /** Folded panel: one line per side instead of the battlefield. */
@@ -905,7 +922,7 @@ function computeFx(ui) {
  */
 function camPlan(events, sys = 'world') {
   // Who acts: a skill / item / improvised action, else a stance (guard, rest, charging up, stepping back…).
-  const use = events.find(e => ['use', 'item', 'improv'].includes(e.t)) ?? events.find(e => ['defend', 'rest', 'charge', 'swap', 'protect', 'flee', 'switch', 'sendout'].includes(e.t) && e.who);
+  const use = events.find(e => ['use', 'item', 'improv'].includes(e.t)) ?? events.find(e => ['fielduse', 'defend', 'rest', 'charge', 'swap', 'protect', 'flee', 'switch', 'sendout'].includes(e.t) && e.who);
   const actor = use?.who ?? null;
   const pose = new Map();
   const mark = (n, p) => { if (!n || n === actor) return; const cur = pose.get(n); if (cur === 'hit') return; if (p === 'hit' || !cur || (cur === 'aid' && p === 'miss')) pose.set(n, p); };

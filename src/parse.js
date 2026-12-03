@@ -83,6 +83,7 @@ function fromJson(j) {
   if (j.mode) spec.mode = modeWord(j.mode);
   if (j.variant) spec.variant = String(j.variant);
   if (j.initiative) spec.initiative = ['player', 'enemy'].includes(j.initiative) ? j.initiative : 'normal';
+  if (j.field && typeof j.field === 'object') spec.field = j.field;
   if (Array.isArray(j.terrain)) spec.terrain = j.terrain.filter(Boolean).map(t => (typeof t === 'string' ? { desc: t } : t));
   for (const k of ['goal', 'style', 'why', 'distance', 'alert', 'stones', 'outmatchedWhy']) if (j[k] != null) spec[k] = j[k];
   if (j.outmatched === true || /^(true|yes)$/i.test(String(j.outmatched ?? ''))) spec.outmatched = true;

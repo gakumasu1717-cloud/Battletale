@@ -1,8 +1,9 @@
 // Mode: party turn-based battle (JRPG / Darkest Dungeon / Slay the Spire flavored).
 import * as E from '../engine.js';
+import { defaultField, fieldStatus } from '../field.js';
 import { STATUS, DERIVED_KO, ELEMENT_KO, THREAT_KO, inferItem, typeName, typeIn, typesFor } from '../catalog.js';
 import { escapeHtml as h, pct, norm, clamp } from '../util.js';
-import { splitBody, autoGrade, seededRng, timingFor, matchWord, fxHtml, aiLevelOf } from './shared.js';
+import { splitBody, autoGrade, seededRng, timingFor, matchWord, fxHtml, aiLevelOf, fieldMenu, fieldWord } from './shared.js';
 import { vf, mapOf, skillCard, fxLine, skillItem } from '../pkui.js';
 import { josa } from '../narrate.js';
 
@@ -34,6 +35,7 @@ function intentShort(b, f) {
     case 'charge': return `충전${to}`;
     case 'release': { const thr = f.charging ? f.charging.threshold - f.charging.taken : null; return `발동${to}${num}${thr ? ` · 저지 ${thr}` : ''}`; }
     case 'defend': return '방어';
+    case 'field': return lvl ? `전장: ${it.thing}` : '전장 이용';
     case 'swap': return '↔ 이동';
     case 'attack': return `공격${to}${num}`;
     case 'skill': {
@@ -63,6 +65,7 @@ function intentOf(b, f, lang = 'ko') {
       const thr = f.charging ? f.charging.threshold - f.charging.taken : null;
       return ko ? `「${it.skill}」 발동!${to}${num}${thr ? ` · ${thr} 이상 피해/기절로 차단` : ''}` : `UNLEASHES the charged "${it.skill}"${to}${num}${thr ? `; dealing ${thr}+ damage or stunning it first will break it` : ''}`;
     }
+    case 'field': return ko ? (lvl ? `전장의 ${it.thing} 노림` : '주변을 살핌') : lvl ? `is going for the ${it.thing}` : 'is eyeing the surroundings';
     case 'defend': return ko ? '방어 태세' : 'will defend';
     case 'swap': return ko ? '↔ 위치 이동' : 'will change position';
     case 'attack': return lvl >= 1 ? (ko ? `공격${to}${num}` : `basic attack${to}${num}`) : (ko ? '공격 준비' : 'preparing to attack');
@@ -90,7 +93,7 @@ export default {
   id: 'party', ko: '파티 턴제', icon: '',
 
   create({ spec, profile, party, allies, enemies, seed, settings }) {
-    const b = E.createBattle({ party, allies, enemies, profile, seed, place: spec.place, flee: spec.flee, length: Number(settings.length) || 1, aiLevel: aiLevelOf(settings), costScale: settings.spCostScale ?? 1.3, title: spec.title, terrain: spec.terrain, initiative: spec.initiative, dealMul: settings.dealMul ?? 1, takeMul: settings.takeMul ?? 1, customPassives: settings.customPassives !== false });
+    const b = E.createBattle({ party, allies, enemies, profile, seed, field: settings.battlefield === false ? null : spec.field ?? defaultField(spec.place, profile.keywords), place: spec.place, flee: spec.flee, length: Number(settings.length) || 1, aiLevel: aiLevelOf(settings), costScale: settings.spCostScale ?? 1.3, title: spec.title, terrain: spec.terrain, initiative: spec.initiative, dealMul: settings.dealMul ?? 1, takeMul: settings.takeMul ?? 1, customPassives: settings.customPassives !== false });
     b.attackName = settings.attackName || '기본 공격';
     return b;
   },
@@ -121,6 +124,8 @@ export default {
     if (exact) return { ...base, type: 'skill', skill: exact.name };
     const w = matchWord(what, WORDS);
     if (w) return { ...base, type: w };
+    const thing = /^전장\s+(.+)$/.exec(what);
+    if (thing && fieldWord(thing[1], b)) return { ...base, type: 'field', thing: fieldWord(thing[1], b) };
     const item = /^(?:item|아이템|사용)\s+(.+)$/i.exec(what);
     if (item) return { ...base, type: 'item', item: item[1].trim() };
     const sk = E.findSkill(actor, what);
@@ -136,6 +141,8 @@ export default {
     const target = foes.find(f => k.includes(norm(f.name)) || (f.name.split(/\s+/)[0].length >= 2 && k.includes(norm(f.name.split(/\s+/)[0]))));
     const skill = me.skills.slice().sort((a, c) => c.name.length - a.name.length).find(s => k.includes(norm(s.name)));
     if (skill) return [{ actor: me.id, type: 'skill', skill: skill.name, target: target?.name ?? null }];
+    const thing = (b.field?.things ?? []).find(t => !t.used && k.includes(norm(t.name)));
+    if (thing) return [{ actor: me.id, type: 'field', thing: thing.name, target: target?.name ?? null }];
     const item = inventory.find(i => k.includes(norm(i.name)));
     if (item && /(사용|먹|마시|던지|꺼내|use|drink|throw)/i.test(t)) return [{ actor: me.id, type: 'item', item: item.name }];
     if (/(도망|도주|후퇴|퇴각|달아나|flee|run away|escape|retreat)/i.test(t)) return [{ actor: me.id, type: 'flee' }];
@@ -161,7 +168,7 @@ ${actors}
 {"actor": "<name>", "type": "swap", "target": "<ally or empty>"}  // switch between front and back row
 {"actor": "<name>", "type": "item", "item": "<inventory item>", "target": "<name>"}
 {"actor": "<name>", "type": "flee"}
-{"actor": "<name>", "type": "improvise", "target": "<name or empty>", "improv": {"desc": "", "stat": "pow|mag|spd|acc|def|res|luk", "difficulty": "trivial|easy|normal|hard|extreme|impossible", "effect": {"kind": "damage|status|debuff|buff|advantage|heal|cleanse|yield|escape|interrupt|none", "power": 0-130, "element": "", "status": {"id": "", "turns": 2}, "stages": {}}}}
+${b.field ? `{"actor": "<name>", "type": "field", "thing": "<one of: ${b.field.things.filter(t => !t.used).map(t => t.name).join(', ')}>", "target": "<enemy or empty>"}   // use or take something on the battlefield\n` : ''}{"actor": "<name>", "type": "improvise", "target": "<name or empty>", "improv": {"desc": "", "stat": "pow|mag|spd|acc|def|res|luk", "difficulty": "trivial|easy|normal|hard|extreme|impossible", "effect": {"kind": "damage|status|debuff|buff|advantage|heal|cleanse|yield|escape|interrupt|none", "power": 0-130, "element": "", "status": {"id": "", "turns": 2}, "stages": {}}}}
 Melee skills only reach the enemy front row while it stands. "interrupt" = an attempt to stop an enemy's charging technique.`;
   },
 
@@ -177,7 +184,8 @@ Melee skills only reach the enemy front row while it stands. "interrupt" = an at
       if (type === 'skill') {
         const sk = E.findSkill(who, a.skill);
         out.push(sk ? { ...base, type: 'skill', skill: sk.name } : { ...base, type: 'improvise', improv: { desc: String(a.skill ?? ''), stat: 'pow', difficulty: 'hard', effect: { kind: 'damage', power: 60 } } });
-      } else if (['attack', 'defend', 'rest', 'flee', 'wait', 'scan', 'swap'].includes(type)) out.push({ ...base, type });
+      } else if (type === 'field') out.push({ ...base, type, thing: fieldWord(String(a.thing ?? ''), b) });
+      else if (['attack', 'defend', 'rest', 'flee', 'wait', 'scan', 'swap'].includes(type)) out.push({ ...base, type });
       else if (type === 'item') out.push({ ...base, type: 'item', item: String(a.item ?? '') });
       else if (type === 'improvise' && a.improv) out.push({ ...base, type: 'improvise', improv: a.improv });
       else continue;
@@ -198,6 +206,7 @@ Melee skills only reach the enemy front row while it stands. "interrupt" = an at
       lines.push(`- ${statusLine(f, profile, lang)}${known.length && E.active(f) ? ` | ${ko ? '알려진 기술' : 'known skills'}: ${known.join(', ')}` : ''}${(f.intel ?? 1) >= 2 && f.weak?.length ? ` | ${ko ? '약점' : 'weak to'}: ${f.weak.join(', ')}` : ''}`);
     }
     if (b.terrain?.length) lines.push(`${ko ? '[지형]' : '[Terrain]'} ${b.terrain.map(t => t.desc).filter(Boolean).join(', ')}`);
+    if (b.field) lines.push(fieldStatus(b, lang));
     return lines.join('\n');
   },
 
@@ -403,11 +412,13 @@ Melee skills only reach the enemy front row while it stands. "interrupt" = an at
       { bar: true, label: '공격', act: 'm:basic', target: foes(E.basicAttack(actor)), title: '기본 공격 (무료)' },
       { bar: true, label: '방어', act: 'm:defend', title: '피해 반감 · 기력 +5%' },
       { bar: true, label: '휴식', act: 'm:rest', title: `기력 +20% (${actor.sp}/${actor.maxSp})` },
+      ...(b.field ? [{ bar: true, label: '전장', page: 'field', title: '전장의 물건과 자리' }] : []),
       { bar: true, sep: true, label: '가방', page: 'bag', disabled: !items.length, title: '가방' },
       { bar: true, label: '동료', page: 'party', title: '동료·위치 — 명령할 동료 고르기 · 전열/후열 이동 · 관찰' },
       { bar: true, label: '도망', act: 'm:flee', disabled: !b.flee, title: '도망' },
     ];
     if (page === 'fight') return main();
+    if (page === 'field') return fieldMenu(b, actor);
     if (page === 'bag') {
       return [...items.map(i => { const sp = i.spec ?? inferItem(i.name); const friendly = !sp || ['heal', 'sp', 'full', 'cure', 'revive', 'buff'].includes(sp.kind);
         return { label: i.name, meta: `×${i.count}`, sub: sp ? ({ heal: 'HP 회복', sp: '기력 회복', full: '완전 회복', cure: '상태이상 회복', revive: '부활', damage: '공격', buff: '강화' }[sp.kind]) : '효과 불명', cls: 'plain', act: 'm:item', v: i.name, target: friendly ? (allyNames.length > 1 ? allyNames : null) : foes({ range: 'ranged' }) }; }),
@@ -441,6 +452,7 @@ Melee skills only reach the enemy front row while it stands. "interrupt" = an at
       case 'm:skill': { const sk = E.findSkill(actor, v); return mk(v, 'skill', { skill: v }, !['self', 'allies'].includes(sk?.target)); }
       case 'm:basic': return mk('공격', 'attack');
       case 'm:release': return mk(`${actor.charging?.skill ?? '충전기'} 발동`, 'release', { skill: actor.charging?.skill }, false);
+      case 'm:field': return mk(`전장 ${v}`, 'field', { thing: v });
       case 'm:defend': return mk('방어', 'defend', {}, false);
       case 'm:rest': return mk('휴식', 'rest', {}, false);
       case 'm:scan': return mk('관찰', 'scan');

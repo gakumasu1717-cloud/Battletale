@@ -308,7 +308,7 @@ function unitRow(F, ctx, side) {
     <div class="ur-bars"><div class="ur-hp"><div class="ur-trail" style="width:${Math.max(from, pct)}%" data-to="${pct}"></div><div class="pk-hp-fill ${F.hpUnknown ? 'u' : hpCls(pct)}" style="width:${from}%" data-to="${pct}"></div></div><span class="ur-num">${h(num)}</span></div>
     ${spPct != null ? `<div class="ur-bars sp"><div class="ur-sp"><div style="width:${spPct}%"></div></div><span class="ur-num">${h(F.spLabel ?? 'SP')} ${F.showNums ? `${F.sp}/${F.maxSp}` : `${spPct}%`}</span></div>` : ''}
     ${state || sts ? `<div class="ur-st">${state ? `<b>${state}</b>${sts ? ' · ' : ''}` : ''}${h(sts)}</div>` : ''}
-    ${kwChips(F.kw, ctx?.keywords)}${intent}${fx.html}</div>`;
+    ${F.spot ? `<div class="kw-row"><span class="fd-on">${h(F.spot)}</span></div>` : ''}${kwChips(F.kw, ctx?.keywords)}${intent}${fx.html}</div>`;
 }
 
 /** Field = enemies (front line, then back line) · allies · then the message box, right above the commands. */
@@ -405,7 +405,7 @@ function stageUnit(F, ctx, side, p, cam) {
     <div class="su-plate"><div class="su-name"><b${ctx?.ink?.[h(F.name)] ? ` style="color:${ctx.ink[h(F.name)]}"` : ''}>${h(F.name)}</b>${F.threat === 'boss' ? '<em>보스</em>' : F.threat === 'elite' ? '<em>정예</em>' : ''}</div>
       <div class="su-hp"><div class="ur-trail" style="width:${Math.max(from, pct)}%" data-to="${pct}"></div><div class="pk-hp-fill ${F.hpUnknown ? 'u' : hpCls(pct)}" style="width:${from}%" data-to="${pct}"></div></div>
       ${F.sp != null && F.maxSp > 0 ? `<div class="su-sp"><div style="width:${clamp(Math.round(F.sp / Math.max(1, F.maxSp) * 100), 0, 100)}%"></div></div>` : ''}
-      ${state || sts ? `<div class="su-st">${state ? `<b>${state}</b> ` : ''}${h(sts)}</div>` : ''}${kwChips(F.kw, ctx?.keywords)}${intent}</div>
+      ${state || sts ? `<div class="su-st">${state ? `<b>${state}</b> ` : ''}${h(sts)}</div>` : ''}${F.spot ? `<div class="kw-row"><span class="fd-on">${h(F.spot)}</span></div>` : ''}${kwChips(F.kw, ctx?.keywords)}${intent}</div>
     ${pops}</div>`;
 }
 export function stageScene(V, ctx, { box = '' } = {}) {
