@@ -323,13 +323,16 @@ function fieldTurnEnd(b, ev, rng) {
     ev.push({ t: 'shift', desc: fd.desc });
   }
 }
-const FIELD_STATUS = { blind: 16, stun: 22, burn: 14, bleed: 14, vulnerable: 18 };
+const FIELD_STATUS = { blind: 5, stun: 20, burn: 8, bleed: 8, vulnerable: 12 };
 /** The AI's view of the field: what each thing is worth this turn, and whether something is about to hit everyone. */
 function fieldOptions(b, f, hard) {
   const out = [];
   const foes = foesOf(b, f), hpRate = f.hp / f.maxHp;
   const tm = b.field.timer;
   const soon = tm && tm.left === 1 && tm.amount;
+  // How many more exchanges this fight is likely to last: holding ground only pays off when there are some.
+  const top = (x, y) => Math.max(1, estimate(b, x, y, basicAttack(x)), ...x.skills.filter(k => ['physical', 'magic'].includes(k.kind) && k.cost <= x.sp).map(k => estimate(b, x, y, k)));
+  const left = foes.length ? Math.min(Math.max(...foes.map(x => x.hp / top(f, x))), f.hp / Math.max(1, ...foes.map(x => top(x, f)))) : 1;
   for (const t of b.field.things) {
     if (thingBlocked(b, f, t)) continue;
     // One of us going for it is enough.
@@ -339,6 +342,7 @@ function fieldOptions(b, f, hard) {
       if (spotOf(b, f)) continue;
       score = 22 + t.out + (hpRate > 0.3 ? 6 : -10) + (soon && tm.safe === t.name ? tm.amount * 2.5 : 0) - (b.turn > 6 ? 8 : 0);
       if (foes.some(x => x.charging)) score += 14;
+      score *= clamp((left - 2) / 3, 0, 1.2);
     } else if (t.effect === 'heal') score = hpRate < 0.6 ? (1 - hpRate) * 70 : 0;
     else if (t.effect === 'shield') score = foes.some(x => x.charging) ? 40 : hpRate < 0.6 ? 26 : 8;
     else {
@@ -347,13 +351,13 @@ function fieldOptions(b, f, hard) {
       for (const x of list) {
         const n = t.react ? kwCount(x, t.react) : 0;
         const dmg = fieldDamage(b, f, x, t.effect === 'damage' ? t.amount * (n >= 2 ? 1.5 : 1) : 5);
-        score += Math.min(1, dmg / Math.max(1, x.hp)) * 100 + (dmg >= x.hp ? 35 : 0) + (FIELD_STATUS[t.effect] ?? 0) + (t.effect === 'slow' && stat(x, 'spd') > stat(f, 'spd') ? 14 : 0) + (x.charging && t.effect === 'stun' ? 25 : 0);
+        score += Math.min(1, dmg / Math.max(1, x.hp)) * 100 + (dmg >= x.hp ? 35 : 0) + (FIELD_STATUS[t.effect] ?? 0) + (t.effect === 'slow' && stat(x, 'spd') > stat(f, 'spd') ? 6 : 0) + (x.charging && t.effect === 'stun' ? 25 : 0);
       }
       if (!t.area) score += 4;
     }
     if (score > 0) out.push({ type: 'field', thing: t.name, target, score: hard ? score : score * 0.7 });
   }
-  if (soon && !f.guard && !(tm.safe && spotOf(b, f)?.name === tm.safe)) out.push({ type: 'defend', score: tm.amount * 1.6 + (hpRate < 0.4 ? 14 : 0) + (foes.some(x => x.charging) ? 15 : 0) });
+  if (soon && !f.guard && !(tm.safe && spotOf(b, f)?.name === tm.safe) && left > 2.5) out.push({ type: 'defend', score: tm.amount * 1.6 + (hpRate < 0.4 ? 14 : 0) + (foes.some(x => x.charging) ? 15 : 0) });
   return out;
 }
 
