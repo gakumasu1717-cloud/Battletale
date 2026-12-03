@@ -1,12 +1,13 @@
 // BattleTale — objective turn-based combat for any roleplay, in any chat.
 import { rulesFromText, normalizeProfile, normalizeSheet, normalizeSkill, inferSkill, setTypeSystem, safePortrait, safeSprites, SPRITE_SLOTS, applyTierPreset, requestedSkillCap } from './src/catalog.js';
 import { hashStr, clone } from './src/util.js';
+import { raiseOne } from './src/growth.js';
 import { findBlocks, stripBlocks, parseBattleBody, parseChange, readStatTag, safeTag, statedRankIn, detectStatTag } from './src/parse.js';
 import { auxReady, callAux, auxJson, listModels, gatherLore, matchLore, personEntries, characterText, personaInfo, recentScene, mentions, fitInput, rememberActivated, forgetActivated } from './src/assist.js';
 import {
   stateOf, profileOf, ensureProfile, ensurePlayer, forgeSpec, beginBattle, syncHistory, playUserMessage,
   stopBattle, applyChanges, syncFromStatus, promptFor, msgKey, stampId, switchMode, storeTiming, modeOf, MODES,
-  playLocal, setupChat, resolveRegistered, registerCharacter, makeKeywords, applyKeywordsTo, codeKit, kitInSheet, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
+  playLocal, setupChat, resolveRegistered, registerCharacter, offerAwakening, takeAwakening, undoAwakening, makeKeywords, applyKeywordsTo, codeKit, kitInSheet, carryCoded, codexFind, codexBook, importedEntries, rollbackChanges, beginChanges, rosterSheet, applyNpcOps, promoteToCodex, joinParty, applyPlayerSheet, retryBattle,
   claimLoot, restAfterBattle, resolveEnabled,
 } from './src/game.js';
 import { sheetMessages, castMessages, stateMessages, briefText, passiveMessages } from './src/prompts.js';
@@ -19,7 +20,7 @@ import { mountPanel, togglePanel, refreshPanel, refreshTrace, renderCards, setti
 const NAME = 'battletale';
 const PROMPT_KEY = 'BATTLETALE';
 const DEFAULTS = {
-  enabled: true, exclude: '', optIn: false, charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true, autoKeywords: true, battlefield: true,
+  enabled: true, exclude: '', optIn: false, charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true, autoKeywords: true, battlefield: true, battleGrowth: true,
   tokenizerMode: 'auto', geminiTokenKey: '', geminiTokenModel: 'gemini-2.5-flash',
   auxSource: 'main', auxProfile: '', auxUrl: '', auxKey: '', auxModel: '', auxMaxTokens: 10000, auxTemp: 0.4, auxTopP: null, auxReasoning: '', auxJsonMode: false, auxExtra: '', auxHeaders: '', auxProfilePreset: false, auxOverride: false, auxProfileModel: '', auxMaxInput: 16000, castScene: 20, sheetScene: 4, castBatch: 4, difficulty: 'normal', spCostScale: '1.3', auxCommands: true, sceneSize: 3, forgeLore: 'auto',
   startMode: 'hybrid', startTrigger: 'button', suggestStart: true, statTag: 'stat', statSync: 'all', trackChanges: true, loreBooks: '', loreBudget: 14000,
@@ -408,7 +409,7 @@ async function watchState(s, m, index) {
       status: [s.player, ...s.companions].map(line).join('\n'),
       inventory: s.inventory.filter(i => i.count > 0).map(i => `${i.name} ×${i.count}`).join(', '),
       text: text.slice(-3500), recent: recentScene(ctx().chat.slice(0, index), 2, stripBlocks).slice(-1200),
-      codex, profile: p,
+      codex, profile: p, battleGrowth: settings().battleGrowth !== false,
     }), { maxTokens: 900 });
     const lines = (Array.isArray(r?.changes) ? r.changes : []).map(String).filter(Boolean).slice(0, 12);
     if (!lines.length) return;
@@ -573,7 +574,19 @@ const panelApi = {
     return startFrom(index, { hint: '' });
   },
   command: putCommand,
-  modeAct, prepDefense, sendResult, setSetting, avatars: avatarChoices, setPortrait, makeKeywords: () => work(async () => {
+  modeAct, prepDefense, sendResult, setSetting, avatars: avatarChoices, setPortrait, growUp: async key => { const s = state(); if (!s?.player || s.battle?.status === 'active') return; if (raiseOne(s, profileOf(s), key)) { await saveState(); afterChange(); } },
+  awakenOffer: again => work(async () => {
+    const s = state(); if (!s) return;
+    try { toast('걸어온 길을 돌아보는 중…'); await offerAwakening(s, deps(), { again }); } catch (e) { toast(e.message, 'warning'); }
+    await saveState(); afterChange();
+  }),
+  awakenPick: i => work(async () => {
+    const s = state(); if (!s) return;
+    try { const a = await takeAwakening(s, deps(), i); toast(`각성: ${a.name}`, 'success'); } catch (e) { toast(e.message, 'warning'); }
+    await saveState(); afterChange();
+  }),
+  awakenUndo: async () => { const s = state(); if (s && undoAwakening(s)) { await saveState(); afterChange(); toast('마지막 각성을 되돌렸어요.'); } },
+  makeKeywords: () => work(async () => {
     const s = state(); if (!s) return;
     try {
       toast('세계관 키워드를 만들고 모의전으로 확인하는 중…');

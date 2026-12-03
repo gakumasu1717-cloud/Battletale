@@ -5,6 +5,7 @@ import { eventLines, pkLines, josa } from './narrate.js';
 import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, inspectHtml, handHtml, orderHtml, TYPE_HEX, tdot, skillCard, skillDetailLines, skillSheet, setColorContext, SWATCHES, swatchOf, kwColor } from './pkui.js';
 import { findFighter } from './engine.js';
 import { tideOf, tideText, thingText } from './field.js';
+import { growthOf, xpNeed, insightNeed, raisable, canAwaken, awakeningText, MAX_AWAKENINGS } from './growth.js';
 import { kwText, kwRule, kitSummary, deedTotals, DEED_KO } from './keywords.js';
 import { THREAT_LABEL } from './engine.js';
 import { msgKey, profileOf, MODES, modeOf, allowedModes, LIMITS } from './game.js';
@@ -258,6 +259,7 @@ const SETTINGS = [
     { key: 'spCostScale', type: 'select', label: '기력 소모 배율', options: [['1', '×1.0 (가볍게)'], ['1.3', '×1.3 (기본)'], ['1.6', '×1.6 (빡빡하게)'], ['2', '×2.0 (매 턴 신중하게)']], hint: '기술 비용에 곱해져요. 잡몹은 기력 없이 싸우고, 엘리트·보스·도감 캐릭터만 기력을 써요.' },
     { key: 'showThreat', type: 'check', label: '위협도 표시' },
     { key: 'length', type: 'select', label: '전투 길이', options: [['1', '지금처럼'], ['0.7', '조금 길게'], ['0.5', '길게'], ['0.35', '아주 길게']], hint: '피해 크기를 줄여 턴 수를 늘려요. 길수록 전장과 키워드가 중요해져요. 다음 전투부터 적용돼요.' },
+    { key: 'battleGrowth', type: 'check', label: '전투 성장 (경험치·각성)', hint: '큰 전투 뒤 경험치와 깨달음을 얻어요. 수치는 지금 등급의 상한까지만 오르고, 등급은 스토리가 정해요.' },
     { key: 'battlefield', type: 'check', label: '전장 사용', hint: '턴마다 바뀌는 흐름, 먼저 쓰는 물건, 차지하는 자리, 다가오는 위험이 전투에 들어가요. 다음 전투부터 적용돼요.' },
     { key: 'autoKeywords', type: 'check', label: '기초 설정 때 세계관 공용 키워드도 만들기', hint: '세계관과 인물을 훑어 전투 키워드 4~5개를 만들고 모의전으로 확인해요. 보조모델을 1~2번 더 불러요.' },
     { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 인물 한꺼번에 찾기에는 적용하지 않아요.' },
@@ -953,11 +955,14 @@ function resultScreen(s, b) {
   const lootBox = won && b.loot?.length ? `<div class="bt-section"><div class="bt-sub">전리품</div><div class="bt-note">${b.loot.map(x => `<b>${h(x)}</b>`).join(', ')}</div><button class="menu_button" data-act="result-loot" ${b.lootClaimed ? 'disabled' : ''}>${b.lootClaimed ? '가방에 담음' : '가방에 담기'}</button></div>` : '';
   const needRest = [s.player, ...(s.companions ?? [])].filter(Boolean).some(m => m.hp < m.maxHp || m.sp < m.maxSp || m.statuses?.length);
   const restBox = needRest ? `<div class="bt-section"><div class="bt-sub">전투 후 정비</div><div class="bt-row bt-wrap"><button class="menu_button" data-act="result-rest" data-v="short">짧은 휴식 (+30%)</button><button class="menu_button" data-act="result-rest" data-v="full">완전 회복</button></div></div>` : '';
+  const gn = b.gained;
+  const marks = s.deeds?.find(d => d.id === b.id)?.marks ?? {};
+  const gainBox = gn && (gn.xp || gn.insight) ? `<div class="bt-section"><div class="bt-sub">성장</div><div class="bt-note">${gn.xpToInsight ? '이 등급의 상한이라 경험치가 깨달음으로 바뀌었어요' : `경험치 +${gn.xp}${gn.levels ? ` · <b>레벨 ${gn.levels} 상승</b>` : ''}`}${gn.insight ? ` · 깨달음 +${gn.insight}` : ''}</div>${Object.keys(marks).length ? `<div class="pc-chips">${Object.entries(marks).filter(([k]) => DEED_KO[k]).map(([k, n]) => `<span class="pc-chip">${h(DEED_KO[k])}${n > 1 ? ` ${n}` : ''}</span>`).join('')}</div>` : ''}${canAwaken(s) ? '<button class="menu_button" data-act="tab" data-v="sheet">각성할 수 있어요 — 캐릭터 탭 열기</button>' : ''}</div>` : '';
   return `<div class="pk-wrap"><div class="bt-section bt-result ${b.status}"><div class="bt-result-title">${label}</div>
       <div class="bt-note">${h(b.title || M.ko)} · ${Math.max(1, b.st.turn - 1)}턴${s.player ? ` · ${h(s.player.name)} HP ${s.player.hp}/${s.player.maxHp}` : ''}</div></div>
     ${messageBox(api.ui.lastEvents)}
     ${lines.length ? `<div class="bt-section"><div class="bt-sub">명장면</div>${lines.map(l => `<div class="bt-note">${h(l)}</div>`).join('')}</div>` : ''}
-    ${lootBox}${restBox}
+    ${gainBox}${lootBox}${restBox}
     <div class="bt-section">
       <div class="lr-detail">${[['result', '승패만', '결과와 최종 상태만'], ['summary', '전투 요약', '명장면 위주'], ['full', '전체 로그', '모든 행동']].map(([k, l, d]) => `<label class="lr-opt ${(b.resultDetail ?? api.settings().resultDetail ?? 'summary') === k ? 'on' : ''}"><input type="radio" name="bt-detail" value="${k}" data-act="result-detail" ${(b.resultDetail ?? api.settings().resultDetail ?? 'summary') === k ? 'checked' : ''}><b>${l}</b><small>${d}</small></label>`).join('')}</div>
       <input type="text" class="text_pole" id="bt-result-comment" data-enter="send-result" placeholder="(선택) 결과와 같이 보낼 한마디 · 예: 숨을 고르며 검을 거둔다">
@@ -1238,7 +1243,7 @@ function sheetTab(s) {
   return `${personaBanner(busy)}${card}${artSection('player', mode)}${editForm}${mode === 'ai' ? aiForm : ''}${mode !== 'view' ? feedbackBox('player', busy) : ''}${passiveBox(me, 'player', { mode, busy })}
     <div class="bt-section"><div class="bt-sub">기술 <small class="sd-hint">클릭하면 상세 보기</small></div>${mode === 'edit' ? skillRows(me.skills, p, { del: true }) : skillView(me.skills, p, 'player')}</div>
     <div class="bt-section"><div class="bt-sub">함께 다니는 인물 ${tip('따로 편입할 필요 없어요. 전투를 만들 때 보조모델이 대화를 보고 장면에 있는 도감 인물을 아군·적으로 넣어요. 여기 있는 사람은 「요즘 같이 다님」으로 참고만 해요.')}</div>${comps ? `<div class="pc-chips">${comps}</div>` : '<div class="bt-empty">없음</div>'}</div>
-    ${deedsBox(s)}<div class="bt-section"><div class="bt-sub">가방</div>${bag ? (mode === 'edit' ? bag : `<div class="pc-chips">${bag}</div>`) : '<div class="bt-empty">비어 있음</div>'}
+    ${growthBox(s, p, busy)}${deedsBox(s)}<div class="bt-section"><div class="bt-sub">가방</div>${bag ? (mode === 'edit' ? bag : `<div class="pc-chips">${bag}</div>`) : '<div class="bt-empty">비어 있음</div>'}
       ${mode === 'edit' ? '<div class="bt-row"><input type="text" class="text_pole" id="bt-new-item" data-enter="add-item" placeholder="아이템 추가 (예: 하급 포션)"><button class="menu_button" data-act="add-item">추가</button></div>' : ''}</div>`;
 }
 
@@ -1308,6 +1313,23 @@ function keywordSection(s, p, busy) {
 function kitLine(sh, p) {
   const list = kitSummary(sh, p.keywords);
   return list.length ? `<div class="kw-kit">${list.map(x => { const d = p.keywords.find(k => k.name === x.name); return `<span class="kw-chip" style="--kc:${kwColor(d)}" title="${h(kwText(d))}">${h(x.name)}</span> ${h(x.text)}${x.auto ? ` · ${h(x.auto)}` : ''}`; }).join('<br>')}</div>` : '';
+}
+/** Level and points, insight and awakenings, for the player's own sheet. */
+function growthBox(s, p, busy) {
+  if (api.settings().battleGrowth === false || !s.player) return '';
+  const g = growthOf(s), own = s.player.awakenings ?? [], need = insightNeed(own.length);
+  const fighting = s.battle?.status === 'active', off = busy || fighting ? 'disabled' : '';
+  const room = raisable(s.player, p);
+  const meter = (v, m, cls) => `<div class="gr-bar ${cls}"><div style="width:${Math.min(100, Math.round(v / Math.max(1, m) * 100))}%"></div></div>`;
+  const points = g.points > 0 ? `<div class="sd-hint">성장 포인트 ${g.points}점${room.length ? '' : ' — 이 등급의 상한에 닿았어요. 등급이 오르면 쓸 수 있어요.'}</div><div class="gr-pts">${room.map(r => `<button class="menu_button" data-act="gr-up" data-v="${h(r.key)}" ${off} title="${r.now} → ${Math.min(r.max, r.now + r.step)} (상한 ${r.max})">${h(r.label)} +${Math.min(r.step, r.max - r.now)}</button>`).join('')}</div>` : '';
+  const offers = g.offers?.length ? `<div class="gr-offers">${g.offers.map((o, i) => `<div class="gr-offer"><b>${h(o.name)}</b>${o.type === 'code' ? '<small>특별</small>' : ''}<div>${h(o.desc)}</div><em>${h(awakeningText(o))}</em>${o.why ? `<small>${h(o.why)}</small>` : ''}<button class="menu_button bt-send" data-act="gr-pick" data-v="${i}" ${off}>이 길을 고르기</button></div>`).join('')}${g.rerolled ? '' : `<button class="menu_button" data-act="gr-again" ${off}>다른 후보 보기 (한 번)</button>`}</div>`
+    : own.length < MAX_AWAKENINGS && canAwaken(s) ? `<button class="menu_button bt-send" data-act="gr-offer" ${off}>각성하기</button>` : '';
+  return `<div class="bt-section gr"><div class="bt-sub">성장 <small class="sd-hint">레벨 ${g.level}</small></div>
+    <div class="gr-l"><span>경험치</span>${meter(g.xp, xpNeed(g.level), 'xp')}<b>${g.xp}/${xpNeed(g.level)}</b></div>
+    ${own.length < MAX_AWAKENINGS ? `<div class="gr-l"><span>깨달음</span>${meter(g.insight, need, 'in')}<b>${g.insight}/${need}</b></div>` : ''}
+    ${points}${offers}${fighting && (g.points || canAwaken(s)) ? '<div class="sd-hint">전투가 끝난 뒤에 쓸 수 있어요.</div>' : ''}
+    ${own.length ? `<div class="gr-own">${own.map(a => `<div><b>${h(a.name)}</b> <span>${h(awakeningText(a))}</span></div>`).join('')}</div>` : ''}
+    ${g.undo ? `<button class="menu_button" data-act="gr-undo" ${off}>마지막 각성 되돌리기</button>` : ''}</div>`;
 }
 function deedsBox(s) {
   const t = deedTotals(s.deeds);
@@ -1548,6 +1570,11 @@ function onClick(e) {
     case 'pt-pixel': return api.setPortrait(v, p0 => (p0 ? { ...p0, pixel: !p0.pixel } : null));
     case 'pt-clear': return api.setPortrait(v, null);
     case 'sp-clear': { const k = el.dataset.slot; return api.setSprite(v, cur => (k === 'idle' ? null : { ...cur, [k]: undefined })); }
+    case 'gr-up': return api.growUp(v);
+    case 'gr-offer': return api.awakenOffer(false);
+    case 'gr-again': return api.awakenOffer(true);
+    case 'gr-pick': return api.awakenPick(Number(v));
+    case 'gr-undo': if (confirm('마지막 각성을 되돌릴까요? 후보를 다시 고를 수 있어요.')) return api.awakenUndo(); return;
     case 'kw-make': if (!(api.state()?.profile?.keywords?.length) || confirm('지금 키워드를 새로 만들까요? 캐릭터의 키워드 역할은 새 키워드에 맞춰 다시 정해요.')) return api.makeKeywords(); return;
     case 'kw-fit': return api.fitKeywords();
     case 'kw-undo': return api.undoKeywords();

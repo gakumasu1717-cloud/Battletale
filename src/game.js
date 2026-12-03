@@ -3,11 +3,12 @@
 import { safeSprites, normalizeProfile, setTypeSystem, normalizeSheet, normalizeSkill, inferSkill, parseSkillLine, skillLine, DEFAULT_PROFILE, tierOf, elementId, auditSheet, requestedSkillCap, toPoke, typesFor, typeName } from './catalog.js';
 import { THREAT_LABEL, threatOf, createBattle } from './engine.js';
 import { parseBattleBody, parseChange, sheetFromStatFields, stripBlocks } from './parse.js';
-import { keywordMessages, ruleMessages, setupMessages, briefText, sheetMessages, kitMessages, forgeMessages, planMessages, commandMessages, sheetText, turnPrompt, startPrompt, idlePrompt, worldPrompt, summaryPrompt, panelWaitPrompt } from './prompts.js';
+import { awakenMessages, passiveMessages, keywordMessages, ruleMessages, setupMessages, briefText, sheetMessages, kitMessages, forgeMessages, planMessages, commandMessages, sheetText, turnPrompt, startPrompt, idlePrompt, worldPrompt, summaryPrompt, panelWaitPrompt } from './prompts.js';
 import { MODES, modeOf } from './modes/index.js';
 import { normalizeCustomPassive, testPassive } from './passive.js';
 import { normalizeKeywords, DEFAULT_KEYWORDS, fitKeywords, kwText, deedsOf } from './keywords.js';
 import { tuneKeyword } from './kwsim.js';
+import { growthOf, bookBattle, battleXp, canAwaken, cleanOffers, applyAwakening, awakeningText, insightNeed, normalizeAwakening } from './growth.js';
 import { quickBlocks } from './modes/shared.js';
 import { hashStr, clone, norm, num, clamp, uid } from './util.js';
 
@@ -178,6 +179,8 @@ export async function ensurePlayer(s, deps, { force = false, extra = '', instruc
   const fromAux = !!raw && deps.auxReady();
   const kit = raw?.kit;
   const sheet = applyPlayerSheet(s, deps, raw, { statFields, partial, maxSkills });
+  // A sheet built from scratch does not contain the points spent on the old one: give them back.
+  if (!current && s.growth) { const g = growthOf(s); g.points += Object.values(g.spent).reduce((a, n) => a + n, 0); g.spent = {}; g.undo = null; g.offers = null; }
   // A fresh build (or a feedback rebuild) gets a kit designed for it; a text revision keeps the coded effects it had.
   if (fromAux && !current) {
     if (feedback) { delete sheet.customPassive; for (const k of sheet.skills) delete k.customFx; }
@@ -359,6 +362,7 @@ export function applyPlayerSheet(s, deps, raw, { statFields = deps.statFields?.(
   if (s.player?.portrait && !sheet.portrait) sheet.portrait = s.player.portrait;
   if (s.player?.sprites && !sheet.sprites) sheet.sprites = s.player.sprites;
   carryCoded(s.player, sheet);
+  if (s.player?.awakenings?.length && !sheet.awakenings) sheet.awakenings = s.player.awakenings;
   const audit = auditSheet(sheet, profile, { clampStats: !statFields, maxSkills });
   if (audit.notes.length) { deps.toast?.(`등급(${sheet.tier || '?'})에 맞게 조정: ${audit.notes.slice(0, 3).join(' · ')}${audit.notes.length > 3 ? ` 외 ${audit.notes.length - 3}건` : ''}`, 'info'); deps.trace?.('balance', `밸런스 조정 · ${sheet.name}`, audit.notes.join('\n')); }
   if (!sheet.skills.length) sheet.skills = [normalizeSkill({ name: '전력 일격', kind: 'physical', power: 75, cost: Math.round(sheet.maxSp * 0.12) }, { maxSp: sheet.maxSp })];
@@ -933,7 +937,7 @@ export function beginBattle(s, spec0, { originIndex = -1, originHash = '', setti
   const b = {
     id: `e${uid()}`, mode, st, seed, spec: clone(spec), spec0: clone(spec0), status: st.status,
     // Everything a retry needs to put back: the party and bag exactly as they were before the fight.
-    pre: clone({ player: s.player, companions: s.companions, inventory: s.inventory, roster: s.roster }), turn: st.turn, title: spec.title || '', place: spec.place || '',
+    pre: clone({ player: s.player, companions: s.companions, inventory: s.inventory, roster: s.roster, growth: s.growth ?? null }), turn: st.turn, title: spec.title || '', place: spec.place || '',
     history: [], originIndex, originHash, loot: spec.loot ?? [], opening, why: spec.why ?? '', threat: M.threat(st),
   };
   s.battle = b;
@@ -952,6 +956,7 @@ export function retryBattle(s, settings = {}) {
   if (pre) {
     s.player = clone(pre.player); s.companions = clone(pre.companions ?? []);
     s.inventory = clone(pre.inventory ?? s.inventory); s.roster = clone(pre.roster ?? s.roster);
+    if (pre.growth !== undefined) s.growth = clone(pre.growth);
   }
   s.archive = s.archive.filter(a => a.id !== b.id);
   s.deeds = (s.deeds ?? []).filter(d => d.id !== b.id);
@@ -985,6 +990,7 @@ export function syncHistory(s, chat, settings = {}) {
   if (i >= 0) {
     const wasOver = b.status !== 'active';
     const rolled = b.history.length - i;
+    if (wasOver && b.partyBefore && b.partyBefore.growth !== undefined) s.growth = clone(b.partyBefore.growth);
     if (wasOver) s.deeds = (s.deeds ?? []).filter(d => d.id !== b.id);
     if (wasOver && b.partyBefore) { s.player = b.partyBefore.player; s.companions = b.partyBefore.companions; s.archive = s.archive.filter(a => a.id !== b.id); }
     const rebuilt = rebuildTo(s, b, i, settings);
@@ -1138,7 +1144,7 @@ function applyTurn(s, meta, settings, { replay = false } = {}) {
 }
 
 function stripRuntime(f) {
-  const { derived, stages, cds, guard, down, out, taunter, enraged, charging, staggered, revealed, defense, persistent, noSp, ...rest } = f;
+  const { kw, lastSkill, fieldTurn, derived, stages, cds, guard, down, out, taunter, enraged, charging, staggered, revealed, defense, persistent, noSp, ...rest } = f;
   // Battle-time cost scaling never leaks back into the sheet.
   if (Array.isArray(rest.skills)) rest.skills = rest.skills.map(({ baseCost, ...k }) => ({ ...k, cost: baseCost ?? k.cost }));
   return rest;
@@ -1149,7 +1155,7 @@ const RESULT_KO = { win: '승리', lose: '패배', fled: '도주', stopped: '중
 export function finishBattle(s, settings = {}) {
   const b = s.battle;
   if (!b) return;
-  b.partyBefore = clone({ player: s.player, companions: s.companions });
+  b.partyBefore = clone({ player: s.player, companions: s.companions, growth: s.growth ?? null });
   const res = new Map(modeOf(b.mode).results(b.st).map(r => [r.id, r]));
   const write = sheet => {
     const r = res.get(sheet.id);
@@ -1174,6 +1180,11 @@ export function finishBattle(s, settings = {}) {
     const fighters = b.st.fighters ?? b.st.b?.fighters ?? [];
     const name = fighters.find(f => f.isPlayer)?.name ?? s.player.name;
     s.deeds = [...(s.deeds ?? []).filter(d => d.id !== b.id), { id: b.id, at: Date.now(), vs: enemies, result: b.status, ...deedsOf({ history: b.history, status: b.status, name, fighters, ratio: b.threat?.ratio ?? 1 }) }].slice(-60);
+    if (settings.battleGrowth !== false) {
+      const foes = fighters.filter(f => f.side === 'enemy');
+      const xp = battleXp({ enemies: foes, ratio: b.threat?.ratio ?? 1, status: b.status });
+      b.gained = bookBattle(s, profileOf(s), { id: b.id, xp, marks: s.deeds.at(-1).marks, big: xp >= 15 || foes.some(f => f.codexId || ['elite', 'boss'].includes(f.threat)) }) ?? b.gained ?? null;
+    }
   }
   for (const k of Object.keys(s.timing)) if (s.timing[k].battle === b.id) delete s.timing[k];
   b.resultPending = settings.playMode !== 'chat';
@@ -1185,6 +1196,78 @@ export function stopBattle(s, result = 'stopped', settings = {}) {
   b.status = ['win', 'lose', 'fled', 'stopped'].includes(result) ? result : 'stopped';
   b.st.status = b.status;
   finishBattle(s, settings);
+  return true;
+}
+
+/* ---------------- Awakening ---------------- */
+const recentDeeds = s => {
+  const g = growthOf(s), list = (s.deeds ?? []).filter(d => d.at > (g.since ?? 0));
+  const marks = {}, keywords = {};
+  for (const d of list) { for (const [k, n] of Object.entries(d.marks ?? {})) marks[k] = (marks[k] ?? 0) + n; for (const [k, n] of Object.entries(d.keywords ?? {})) keywords[k] = (keywords[k] ?? 0) + n; }
+  return { list, marks, keywords };
+};
+/** Three roads to choose from (one aux call; templates from the deeds alone when there is no aux model or it fails). */
+export async function offerAwakening(s, deps, { again = false } = {}) {
+  if (s.battle?.status === 'active') throw new Error('전투가 끝난 뒤에 각성할 수 있어요');
+  if (!canAwaken(s)) throw new Error('아직 행적이 모자라요');
+  const g = growthOf(s), profile = profileOf(s);
+  if (again && g.rerolled) throw new Error('후보는 한 번만 다시 볼 수 있어요');
+  const { list, marks, keywords } = recentDeeds(s);
+  const avoid = again ? (g.offers ?? []).map(o => o.name) : [];
+  let raw = null;
+  if (deps.auxReady?.()) {
+    const names = [...new Set(list.flatMap(d => String(d.vs ?? '').split(/,\s*/)))].filter(Boolean).slice(-5);
+    const foes = names.map(n => { const e = codexFind(deps, n); return e ? `- ${e.name}: ${(e.sheet.skills ?? []).slice(0, 4).map(k => skillLine(k)).join(' / ')}` : `- ${n}`; }).join('\n');
+    try {
+      const j = await deps.auxJson(awakenMessages({ profile, sheet: s.player, marks, keywords, foes, persona: String(deps.persona?.()?.text ?? '').slice(0, 900), brief: briefText(s.brief), own: (s.player.awakenings ?? []).map(a => `${a.name}: ${awakeningText(a)}`), avoid }), { maxTokens: 1800, label: `각성 후보${again ? ' · 다시' : ''}` });
+      raw = j?.offers ?? j;
+    } catch (e) { deps.trace?.('error', '각성 후보', String(e?.message ?? e)); deps.toast?.('보조모델 후보를 받지 못해서 행적으로 만든 후보를 보여 줘요.', 'warning'); }
+  }
+  const offers = cleanOffers((Array.isArray(raw) ? raw : []).filter(o => !avoid.includes(String(o?.name ?? '').trim())), s.player, profile, marks);
+  if (!offers.length) throw new Error('고를 수 있는 각성이 없어요');
+  if (again && offers.every(o => avoid.includes(o.name))) throw new Error('다른 후보를 만들지 못했어요');
+  g.offers = offers;
+  if (again) g.rerolled = true;
+  deps.trace?.('aux', '각성 후보', offers.map(o => `${o.name} — ${awakeningText(o)}`).join('\n'));
+  return offers;
+}
+/** Take one. Only a chosen coded one is written (one call, one more to fix it). Throws without spending anything when it fails. */
+export async function takeAwakening(s, deps, index) {
+  if (s.battle?.status === 'active') throw new Error('전투가 끝난 뒤에 각성할 수 있어요');
+  const g = growthOf(s), profile = profileOf(s);
+  const id = JSON.stringify(g.offers);
+  let a = g.offers?.[index];
+  if (!a || !canAwaken(s)) throw new Error('고를 수 있는 각성이 없어요');
+  if (a.type === 'code' && !a.code) {
+    if (deps.settings?.()?.customPassives === false) throw new Error('코드 효과가 설정에서 꺼져 있어요');
+    let prevError = '', code = '';
+    for (let i = 0; i < 2 && !code; i++) {
+      const raw = await deps.auxJson(passiveMessages({ profile, sheet: s.player, brief: briefText(s.brief), instruction: `Code exactly this awakening, small and balanced: "${a.name}" — ${a.desc} ${a.idea}`, prevError }), { maxTokens: 1500, label: `각성 코딩 · ${a.name}` });
+      const cp = normalizeCustomPassive(raw);
+      const t = cp ? testPassive(cp) : { ok: false, error: '코드가 없어요' };
+      if (t.ok) { code = cp.code; a = normalizeAwakening({ ...a, code, desc: cp.desc || a.desc }); } else prevError = t.error;
+    }
+    if (!code) throw new Error(`특별한 효과를 만들지 못했어요 (${prevError}). 다른 후보를 고르거나 다시 눌러 주세요`);
+  }
+  // The call above takes a while: nothing may have changed meanwhile.
+  if (s.battle?.status === 'active' || JSON.stringify(growthOf(s).offers) !== id || !canAwaken(s)) throw new Error('그사이 상태가 바뀌었어요. 다시 골라 주세요');
+  const next = applyAwakening(s.player, a, profile);
+  if (!next) throw new Error('지금 시트에는 적용할 수 없는 각성이에요');
+  const h = growthOf(s);
+  h.undo = clone({ skills: s.player.skills, awakenings: s.player.awakenings ?? null, insight: h.insight, offers: h.offers, rerolled: h.rerolled, since: h.since ?? 0 });
+  h.insight = Math.max(0, h.insight - insightNeed((s.player.awakenings ?? []).length));
+  Object.assign(h, { offers: null, rerolled: false, since: Date.now() });
+  s.player = next;
+  deps.trace?.('setup', `각성 · ${a.name}`, awakeningText(a));
+  return a;
+}
+/** Until the next fight ends, the last awakening can be taken back. */
+export function undoAwakening(s) {
+  const g = growthOf(s), u = g.undo;
+  if (!u || !s.player || s.battle?.status === 'active') return false;
+  s.player.skills = u.skills;
+  if (u.awakenings) s.player.awakenings = u.awakenings; else delete s.player.awakenings;
+  Object.assign(g, { insight: u.insight, offers: u.offers, rerolled: u.rerolled, since: u.since, undo: null });
   return true;
 }
 
@@ -1331,7 +1414,7 @@ export function promptFor(s, { lastUser, settings, deps = null }) {
     return b.history.length ? idlePrompt(b, profile, opts) : startPrompt(b, profile, opts);
   }
   const registered = (deps?.codex?.list() ?? []).map(e => e.name).slice(0, 15);
-  return worldPrompt({ mode: settings.startMode, player: s.player, party: s.companions, profile, statusWindow: opts.statusWindow, changes: settings.trackChanges, lastResult: s.lastResult, registered, inventory: s.inventory ?? [], fightGuard: settings.fightGuard !== false, brief: s.brief?.parts?.storyteller ?? '' });
+  return worldPrompt({ battleGrowth: settings.battleGrowth !== false && !!s.growth, mode: settings.startMode, player: s.player, party: s.companions, profile, statusWindow: opts.statusWindow, changes: settings.trackChanges, lastResult: s.lastResult, registered, inventory: s.inventory ?? [], fightGuard: settings.fightGuard !== false, brief: s.brief?.parts?.storyteller ?? '' });
 }
 
 export function claimLoot(s, b) {

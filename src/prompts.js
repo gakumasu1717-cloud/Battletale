@@ -380,8 +380,35 @@ ${modes.map(m => `- ${modeGuide[m]}`).join('\n')}
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 
+/* ====================== Aux model: awakening offers ====================== */
+export function awakenMessages({ profile, sheet, marks = {}, keywords = {}, foes = '', persona = '', brief = '', own = [], avoid = [] }) {
+  const system = 'You design awakenings for the player character of a turn-based RPG: each one changes HOW they fight, growing out of how they actually fought. Output ONLY one JSON object.';
+  const user = `## Rule set
+${profileText(profile)}
+${brief ? `\n## World\n${brief}\n` : ''}
+## The character
+${persona ? `${persona}\n` : ''}${sheetText(sheet, profile)}
+Skills:
+${(sheet.skills ?? []).map(k => `- ${skillLine(k)}`).join('\n')}
+${own.length ? `\nAwakenings they already have (build on them or open another road, do not repeat):\n${own.map(x => `- ${x}`).join('\n')}\n` : ''}
+## How they have fought since the last awakening
+${Object.entries(marks).map(([k, n]) => `- ${k} ×${n}`).join('\n') || '- nothing special'}
+${Object.keys(keywords).length ? `Keywords used: ${Object.entries(keywords).map(([k, n]) => `${k} ×${n}`).join(', ')}\n` : ''}${foes ? `\n## Who they fought (they can learn from these people)\n${foes}\n` : ''}${avoid.length ? `\n## Already offered and refused: ${avoid.join(', ')}\n` : ''}
+## Task
+Offer exactly THREE different roads: one that deepens what they do most, one that answers what hurt them or what they lacked, and one surprising special one. Each must change decisions in a fight, not just add numbers, and a strong one carries a price. Names and texts in the story's language.
+{"offers": [ <awakening>, <awakening>, <awakening> ]}
+Every <awakening>: "name" (short), "desc" (한국어 한 문장), "why" (한국어: which deed it grew from), "type" and its fields:
+- "type": "kw", "kw": "<one of their keywords>", "set": {"on": "skill|hit|crit|hurt|guard|dodge|variety", "max": 2-8, "at": "full|spend", "burst": "damage|heal|sp|shield|vulnerable|haste|slow", "amount": 2-14, "decay": 0-2}   // only the knobs that change, for this character alone
+- "type": "skill", "skill": "<exact name>", "change": {"effect": "power|burst|heal|sp|shield|haste" (only on a skill that spends a keyword), "power": -30..15, "drain": 0-0.25, "priority": 1, "status": {"id": "", "chance": 5-40}, "cost": -8..12, "cooldown": -1..2, "recoil": 0-0.3, "hpCost": 0-15}   // gains and prices together
+- "type": "trait", "when": "lowHp|highHp|tide|spot|afterField|variety|opening|foeStatus|foeKw|selfKw|always", "kw": "", "n": 2, "gain": {"dmg": 1-25, "ward": 1-20}, "cost": {"take": 0-15, "give": 0-15}
+- "type": "trait", "on": "kill|hurt|fielduse|spend", "gain": {"heal": 1-6, "sp": 1-10, "kw": "<keyword>"}, "cost": {…}
+- "type": "learn", "line": "Name: 물리 70 <element> … (what it looks like)", "from": "<who they learned it from>"   // only if they have fewer than 8 skills
+- "type": "code", "idea": "2-3 precise sentences: trigger, effect, limit"   // at most ONE, for something none of the above can say; it is coded only if chosen`;
+  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+}
+
 /* ====================== Aux model: tracking condition & growth between fights ====================== */
-export function stateMessages({ status, inventory, text, recent = '', codex = '', profile = null }) {
+export function stateMessages({ status, inventory, text, recent = '', codex = '', profile = null, battleGrowth = false }) {
   const system = 'You keep a roleplay party and registered characters up to date, like a fair game master. Read one story passage and output only the concrete state or growth changes it implies. Output only JSON.';
   const tiers = profile?.tiers?.length ? `Tiers: ${profile.tiers.map(t => t.name).join(' < ')}` : '';
   const stats = profile?.stats?.length ? `Stats: ${profile.stats.map(s => s.key).join(', ')}` : '';
@@ -413,7 +440,7 @@ Guide — scale to what is actually shown:
 - new wounds, poison, exhaustion, spending mana on a spell → hp -10..40%, sp -20..60%; do not drop anyone to 0 unless they collapse
 - real training breakthrough, rank promotion, awakening, learning a named technique/spell, or a named companion joining/leaving → emit the matching stat / skill / upgrade / join / leave / npc line! Keep stat boosts modest (+1..+5) and only emit when the passage clearly shows it happening NOW.
 - Skill growth: name a skill EXACTLY as listed above. One upgrade per skill per passage, power +5..+15 (or cost -2..-5, acc +5..+10). A new technique uses the full skill line. The engine caps everything at the character's rank, so a big leap needs a rank change (tier:) the story actually shows.
-- Never repeat a change that "Just before" already showed, or one already reflected in the numbers above: an ongoing training scene is ONE upgrade when it pays off, not one per message.
+${battleGrowth ? '- {{user}} grows from FIGHTING through the engine (experience and awakenings, already applied). Never emit stat, skill or upgrade lines for {{user}} because of a fight or its result; only for training, teaching, items or story events outside battle. Others are unaffected.\n' : ''}- Never repeat a change that "Just before" already showed, or one already reflected in the numbers above: an ongoing training scene is ONE upgrade when it pays off, not one per message.
 - Only what the passage shows happening now. No change, talk only, or a fight still in progress → {"changes": []}.`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
@@ -565,7 +592,7 @@ const FIGHT_DISCIPLINE = mode => [
   '- Only harmless scuffles may be narrated briefly. A result from the engine is final.',
 ];
 
-export function worldPrompt({ mode, player, party, profile, statusWindow, changes, lastResult, registered = [], inventory = [], fightGuard = true, brief = '' }) {
+export function worldPrompt({ mode, player, party, profile, statusWindow, changes, lastResult, registered = [], inventory = [], fightGuard = true, brief = '', battleGrowth = false }) {
   const out = ['<battle_engine>'];
   if (mode === 'main') {
     out.push('[Fights in this story are resolved by an external turn-based dice engine.]',
@@ -588,6 +615,7 @@ export function worldPrompt({ mode, player, party, profile, statusWindow, change
     out.push(`Bag: ${inventory.filter(i => i.count > 0).map(i => `${i.name} ×${i.count}`).join(', ') || '(empty)'}`);
   }
   if (changes) {
+    if (battleGrowth) out.push('', '{{user}} grows from fights through the engine; a fight itself is never a reason for stat/skill/upgrade lines for {{user}}.');
     out.push('', 'Outside battle, when the story changes HP/SP, status, items, stats or skills, end with a <bt-change> block (only new changes, amounts matching the scene: long rest → hp/sp full + status: clear; short break +15..30%; potion/healing as described; wounds/exhaustion -10..40%, never 0 unless they collapse; companions: hp: Name +30%):',
       '<bt-change>', 'hp: +30% | -50 | full', 'sp: full | -40%', 'status: clear', 'item: Name +1', 'stat: STR +2', 'skill: Name: physical 60 <type> (what it does)', 'upgrade: Name power +10', 'join: Name | tier <tier>', 'leave: Name',
       'npc: Name | stat AGI +5 | learn Skill: magic 70 <type> | tier B', '</bt-change>');

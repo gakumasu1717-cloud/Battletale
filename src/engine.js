@@ -9,6 +9,7 @@
 // Physical layer: optional timing grades for the player's attacks and defenses.
 import { STATUS, DERIVED, TRAITS, derive, inferItem, elementId, stageKey, typeIn, typesFor } from './catalog.js';
 import { kwDef, normalizeKeywords } from './keywords.js';
+import { normalizeAwakenings } from './growth.js';
 import { normalizeField, tideOf, thingOf, spotOf, thingBlocked, helpsSelf, TIDE_UP, TIDE_DOWN } from './field.js';
 import { KEYWORD_HOOKS, evalPassive, SKILL_FX_HOOKS } from './passive.js';
 import { makeRng, clamp, clone, norm, pct, num } from './util.js';
@@ -28,6 +29,7 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
   const add = (sheet, side, persistent) => {
     const f = clone(sheet);
     delete f.sprites; // stage art is looked up by the panel, never copied into the saved battle
+    if (f.awakenings) f.awakenings = normalizeAwakenings(f.awakenings);
     f.side = side;
     f.persistent = !!persistent;
     f.derived = derive(f, profile);
@@ -110,7 +112,12 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
 
 /* ---------- World keywords (src/keywords.js): stacks on a fighter, f.kw = { name: count } ---------- */
 /** Keywords a fighter actually plays with: those its skills mention. Only they build by themselves. */
-export const kwOwned = (b, f) => (b?.keywords ?? []).filter(d => (f?.skills ?? []).some(k => k.kw?.key === d.name));
+export const kwOwned = (b, f) => (b?.keywords ?? []).filter(d => (f?.skills ?? []).some(k => k.kw?.key === d.name)).map(d => kwTuned(f, d));
+/** A keyword as this fighter uses it: an awakening may change its knobs for them alone. */
+export function kwTuned(f, d) {
+  const tune = (f?.awakenings ?? []).filter(a => a.type === 'kw' && a.kw === d?.name);
+  return tune.length ? { ...d, ...(tune.some(a => a.set.burst) ? { code: undefined } : {}), ...Object.assign({}, ...tune.map(a => a.set)) } : d;
+}
 export const kwCount = (f, name) => Number(f?.kw?.[name] ?? 0) || 0;
 /** Whose stacks a spending skill uses: the keyword's usual holder unless the skill says otherwise. */
 const kwFrom = (d, kw) => kw.from ?? (d.holder === 'self' ? 'self' : 'target');
@@ -124,6 +131,7 @@ export function kwPowerMul(b, a, t, skill) {
 }
 function kwChange(b, holder, d, delta, src, ev) {
   if (!active(holder) || !d || !delta) return 0;
+  d = kwTuned(d.holder === 'self' ? holder : src ?? holder, d);
   holder.kw ??= {};
   const before = kwCount(holder, d.name);
   const now = clamp(before + delta, 0, d.max);
@@ -150,6 +158,7 @@ function kwAuto(b, owner, on, ev, { target = null, element = null } = {}) {
 }
 /** A keyword going off. The stacks are used up; its own code decides what happens, else its template effect. */
 function kwBurst(b, holder, d, src, ev) {
+  d = kwTuned(d.holder === 'self' ? holder : src ?? holder, d);
   const n = kwCount(holder, d.name);
   if (!n || b._kwBusy) return;
   b._kwBusy = true;
@@ -219,10 +228,49 @@ function kwSkill(b, f, skill, landed, ev) {
     if (kw.effect === 'burst') kwBurst(b, h, d, f, ev); else delete h.kw[d.name];
   }
   if (!total) return;
+  awakenOn(b, f, 'spend', ev);
   if (kw.effect === 'heal') kwHeal(b, f, total * 3 * d.power, ev);
   else if (kw.effect === 'sp') { const g = Math.round(f.maxSp * Math.min(30, total * 5) * d.power / 100); f.sp = Math.min(f.maxSp, f.sp + g); if (g) ev.push({ t: 'sp', who: f.name, amount: g }); }
   else if (kw.effect === 'shield' && total >= 2) addStatus(f, { id: 'shield', turns: 2 }, ev, f);
   else if (kw.effect === 'haste' && total >= 2) kwStage(f, 'spd', 1, ev);
+}
+
+/* ---------- Awakened traits (src/growth.js) ---------- */
+function traitMet(b, f, foe, a, skill) {
+  switch (a.when) {
+    case 'lowHp': return f.hp <= f.maxHp * 0.4;
+    case 'highHp': return f.hp >= f.maxHp * 0.8;
+    case 'tide': return !!skill && tideHit(tideOf(b)?.up, skill);
+    case 'spot': return !!spotOf(b, f);
+    case 'afterField': return f.fieldTurn != null && b.turn - f.fieldTurn <= 1;
+    case 'variety': return !!skill && !skill.basic && !!f.lastSkill && f.lastSkill !== skill.name;
+    case 'opening': return b.turn <= 2;
+    case 'foeStatus': return (foe?.statuses ?? []).some(s => !STATUS[s.id]?.good);
+    case 'foeKw': return kwCount(foe, a.kw) >= a.n;
+    case 'selfKw': return kwCount(f, a.kw) >= a.n;
+    default: return true;
+  }
+}
+/** Damage multiplier from both sides' traits, kept in a narrow band however many there are. */
+export function traitMul(b, a, t, skill) {
+  let out = 0, inn = 0;
+  for (const x of a?.awakenings ?? []) if (x.type === 'trait') { if (!x.on && x.gain.dmg && traitMet(b, a, t, x, skill)) out += x.gain.dmg; out -= x.cost.give; }
+  if (t !== a) for (const x of t?.awakenings ?? []) if (x.type === 'trait') { if (!x.on && x.gain.ward && traitMet(b, t, a, x, skill)) inn -= x.gain.ward; inn += x.cost.take; }
+  return (1 + clamp(out, -25, 40) / 100) * (1 + clamp(inn, -30, 30) / 100);
+}
+/** Traits that answer to something happening: once per turn each. */
+function awakenOn(b, f, on, ev) {
+  if (!active(f)) return;
+  for (const x of f.awakenings ?? []) {
+    if (x.type !== 'trait' || x.on !== on) continue;
+    const used = (f._awTurn ??= {});
+    if (used[x.name]) continue;
+    used[x.name] = 1;
+    ev.push({ t: 'awaken', who: f.name, name: x.name });
+    if (x.gain.heal) kwHeal(b, f, x.gain.heal, ev);
+    if (x.gain.sp && f.maxSp) { const g = Math.min(f.maxSp - f.sp, Math.round(f.maxSp * x.gain.sp / 100)); if (g > 0) { f.sp += g; ev.push({ t: 'sp', who: f.name, amount: g }); } }
+    if (x.gain.kw) { const d = kwDef(b.keywords, x.gain.kw); const h = d && (d.holder === 'self' ? f : foesOf(b, f)[0]); if (h) kwChange(b, h, d, 1, f, ev); }
+  }
 }
 
 /* ---------- Battlefield (src/field.js) ---------- */
@@ -253,6 +301,8 @@ function useField(b, f, a, rng, ev) {
     ev.push({ t: 'fieldlate', who: f.name, name: String(a.thing ?? '').slice(0, 14), why });
     return useSkill(b, f, basicAttack(f, b.attackName), a.target, rng, ev, a);
   }
+  f.fieldTurn = b.turn;
+  awakenOn(b, f, 'fielduse', ev);
   if (t.kind === 'spot') {
     const old = spotOf(b, f);
     if (old) old.owner = null;
@@ -386,6 +436,7 @@ function triggerPassive(hook, b, f, extra, rng, ev) {
   if (!active(f) && hook !== 'beforeHit' && hook !== 'onAllyDown') return null;
   const sources = [];
   if (f.customPassive?.enabled) sources.push(f.customPassive);
+  for (const a of f.awakenings ?? []) if (a.type === 'code' && a.code) sources.push({ name: a.name, code: a.code, enabled: true });
   const sk = extra?.skill;
   if (sk?.customFx?.enabled && SKILL_FX_HOOKS.includes(hook) && (f.skills ?? []).some(k => k.name === sk.name)) sources.push({ ...sk.customFx, name: sk.customFx.name || sk.name });
   // World keywords with code of their own act through whoever holds the stacks.
@@ -649,6 +700,7 @@ export function rawDamage(b, a, t, skill, { rand = 0.925, crit = false, aoe = fa
   if (a.statuses.some(s => s.id === 'fear')) dmg *= STATUS.fear.dmgOut;
   if (bonusMet(a, t, skill)) dmg *= skill.bonusIf.mul;
   if (b.field) dmg *= fieldMul(b, a, t, skill);
+  if (a.awakenings?.length || t.awakenings?.length) dmg *= traitMul(b, a, t, skill);
   if (b.keywords?.length) {
     dmg *= kwPowerMul(b, a, t, skill);
     let kwMul = 0;
@@ -804,7 +856,7 @@ export function resolveTurn(input, commands = [], { inventory = [], attackName =
   }
   if (b.status === 'active' && b.format === 'singles') replaceFainted(b, ev);
   for (const f of b.fighters) {
-    f.guard = false; delete f.defense; delete f._pHealTurn; delete f._pSpTurn; delete f._pStageTurn; delete f._pStatusTurn; delete f._pCounterTurn; delete f._pFlatTurn; delete f._pKwTurn; delete f._kwHurtTurn; delete f._kwAuto; if (f.stunnedThisTurn) delete f.stunnedThisTurn;
+    f.guard = false; delete f.defense; delete f._pHealTurn; delete f._pSpTurn; delete f._pStageTurn; delete f._pStatusTurn; delete f._pCounterTurn; delete f._pFlatTurn; delete f._pKwTurn; delete f._kwHurtTurn; delete f._kwAuto; delete f._awTurn; if (f.stunnedThisTurn) delete f.stunnedThisTurn;
     if (!f.protectedNow) f.protectChain = 0;
     delete f.protectedNow; delete f.protect;
   }
@@ -1107,6 +1159,7 @@ function targetsLoop(b, f, skill, targets, rng, ev, cmd, aoe, landedOn = []) {
             kwAuto(b, f, 'hit', ev, { target: t, element: skill.element });
             if (crit) kwAuto(b, f, 'crit', ev, { target: t });
             kwAuto(b, t, 'hurt', ev, { target: f });
+            awakenOn(b, t, 'hurt', ev);
           }
           if (skill.drain && dmg) heal(f, Math.round(dmg * skill.drain), ev, { drain: true });
           if (active(f)) triggerPassive('afterAttack', b, f, { target: t, skill, dmg, crit, eff, effMul, ko: !active(t), hit: h }, rng, ev);
@@ -1220,6 +1273,7 @@ function applyDamage(b, src, t, dmg, ev, { crit = false, eff = null, label = nul
   if (t.hp <= 0) {
     t.down = true; t.statuses = []; t.stages = {}; t.charging = null; t.kw = {};
     ev.push({ t: 'down', who: t.name, side: t.side, ...(t.lines?.ko ? { line: t.lines.ko } : {}) });
+    if (src && src !== t && src.side !== t.side) awakenOn(b, src, 'kill', ev);
     const pRng = rng ?? makeRng(`${b.seed}:ko:${b.turn}:${t.id}`);
     // Avenger: the first fall on their side fires them up.
     for (const o of b.fighters.filter(x => x.side === t.side && onField(x))) {

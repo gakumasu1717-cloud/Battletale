@@ -1658,3 +1658,13 @@
 #bt-panel .fd-t small, #bt-panel .fd-timer small { color: var(--bt-dim, #a9adb8); }
 #bt-panel .fd-timer { border-color: #8a4a3a; } #bt-panel .fd-timer.soon { background: #6b2a20; color: #ffe6dc; }
 #bt-panel .fd-on { padding: 0 4px; border-radius: 4px; border: 1px solid #c9a227; color: #f0d98a; font-size: 9.5px; line-height: 14px; white-space: nowrap; }
+
+/* ===================== v0.27 growth ===================== */
+#bt-panel .gr-l { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 3px 0; }
+#bt-panel .gr-l span { width: 46px; color: var(--bt-dim, #a9adb8); } #bt-panel .gr-l b { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+#bt-panel .gr-bar { flex: 1; height: 6px; border-radius: 3px; background: #2a2d36; overflow: hidden; } #bt-panel .gr-bar div { height: 100%; background: #6aa0ff; } #bt-panel .gr-bar.in div { background: #c9a227; }
+#bt-panel .gr-pts { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+#bt-panel .gr-offers { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+#bt-panel .gr-offer { padding: 8px 10px; border: 1px solid #5a4d22; border-radius: 8px; background: #17150f; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+#bt-panel .gr-offer em { font-style: normal; color: #f0cf86; } #bt-panel .gr-offer small { color: var(--bt-dim, #a9adb8); }
+#bt-panel .gr-own { margin-top: 6px; font-size: 12px; } #bt-panel .gr-own div { padding: 3px 0; border-top: 1px solid #2a2d36; } #bt-panel .gr-own span { color: var(--bt-dim, #a9adb8); }

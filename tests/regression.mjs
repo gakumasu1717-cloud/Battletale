@@ -1906,6 +1906,92 @@ const fieldBattle = (field, { foeHp = 4000, mine } = {}) => {
   assert.deepEqual(steps.map(s => s.events.map(e => e.t).join()), ['use', 'blocked,use']);
 });
 
+const GR = await import(here + 'growth.js');
+const growState = (sheet = {}) => { const s = G.stateOf({}); s.profile = C.normalizeProfile({ ...PROFILE, keywords: KWX.DEFAULT_KEYWORDS }); s.player = { ...C.normalizeSheet({ name: '한결', tier: 'C', hp: 600, sp: 120, stats: { STR: 60, INT: 45, AGI: 50, END: 50, SEN: 45, LUK: 45 }, skills: ['섬광 베기: 물리 60', '강타: 물리 80', '집중: 강화 자신 공격+1'], ...sheet }, s.profile, { side: 'ally' }), id: 'player', isPlayer: true }; KWX.fitKeywords(s.player, s.profile.keywords); return s; };
+const won = (s, id = 'b1', marks = { comeback: 1 }) => GR.bookBattle(s, s.profile, { id, xp: 60, marks, big: true });
+
+/* 85 */ await test('성장: 큰 전투만 크게 · 전투당 한 번 · 포인트는 등급 상한까지 · 상한이면 깨달음으로', () => {
+  assert.ok(GR.battleXp({ enemies: Array(8).fill({ threat: 'minion' }), status: 'win' }) <= 12);
+  assert.equal(GR.battleXp({ enemies: [{ threat: 'elite' }], status: 'lose' }), 15);
+  assert.equal(GR.battleXp({ enemies: [{ threat: 'normal', codexId: 'x' }], status: 'win' }), 30);
+  const s = growState();
+  assert.equal(won(s).levels, 1); assert.equal(won(s), null, 'the same battle twice');
+  const g = GR.growthOf(s);
+  assert.equal(g.points, 2);
+  assert.ok(GR.raiseOne(s, s.profile, 'STR') > 0); assert.ok(s.player.stats.STR <= 70);
+  s.player.stats.STR = 70; assert.equal(GR.raiseOne(s, s.profile, 'STR'), 0, 'rank cap'); assert.equal(g.points, 1);
+  assert.equal(GR.raiseOne(s, s.profile, '__proto__'), 0);
+  for (const k of Object.keys(s.player.stats)) s.player.stats[k] = 70; s.player.maxHp = 800; s.player.maxSp = 200;
+  const got = won(s, 'b2', {}); assert.ok(got.xpToInsight && got.insight === 2);
+});
+
+/* 86 */ await test('각성: 후보 정리 · 종류별 적용 · 등급 예산 · 나쁜 값 차단 · 되돌리기', async () => {
+  const s = growState(); GR.growthOf(s).insight = 20;
+  const spend = s.player.skills.find(k => k.kw?.role === 'spend'), kw = spend.kw.key;
+  assert.equal(GR.normalizeAwakening({ name: 'x', type: 'constructor' }), null);
+  assert.equal(GR.normalizeAwakening({ name: 'x', type: 'trait', gain: { dmg: 999 } }).gain.dmg, 8, 'always-on stays small');
+  assert.ok(!/[<>]/.test(GR.normalizeAwakening({ name: '<b>', type: 'trait', gain: { dmg: 3 }, desc: '<img>' }).desc));
+  assert.equal(GR.applyAwakening(s.player, GR.normalizeAwakening({ name: 'a', type: 'skill', skill: '없음', change: { power: 5 } }), s.profile), null);
+  assert.equal(GR.applyAwakening(s.player, GR.normalizeAwakening({ name: 'a', type: 'kw', kw: '없음', set: { max: 5 } }), s.profile), null);
+  const learned = GR.applyAwakening(s.player, GR.normalizeAwakening({ name: '배움', type: 'learn', line: '천지개벽: 물리 300' }), s.profile);
+  assert.ok(learned.skills.at(-1).power <= 140, 'rank budget');
+  const calls = [];
+  const d = { ...deps, auxReady: () => true, settings: () => ({}), auxJson: async m => { calls.push(m[1].content); return calls.length === 1 ? { offers: [
+    { name: '깊은 상처', type: 'kw', kw, set: { max: 6 } }, { name: '엉터리', type: 'skill', skill: '없음', change: { power: 5 } }, { name: '잔영', type: 'code', idea: '공격이 맞을 때마다' }] }
+    : { name: '잔영', desc: 'd', code: calls.length === 2 ? 'chat.x = 1' : "if (ctx.hook === 'afterAttack') fx.sp(1);" }; } };
+  const offers = await G.offerAwakening(s, d);
+  assert.equal(offers.length, 3); assert.ok(!offers.some(o => o.name === '엉터리')); assert.match(calls[0], new RegExp(kw));
+  const before = JSON.stringify(s.player);
+  const i = offers.findIndex(o => o.type === 'code');
+  await G.takeAwakening(s, d, i);
+  assert.equal(calls.length, 3, 'coded only when chosen, fixed once'); assert.ok(s.player.awakenings[0].code);
+  assert.equal(GR.growthOf(s).insight, 20 - 9);
+  assert.ok(G.undoAwakening(s)); assert.equal(JSON.stringify(s.player), before); assert.equal(GR.growthOf(s).insight, 20);
+  const bad = { ...d, auxJson: async () => ({ code: 'window.x' }) };
+  await assert.rejects(G.takeAwakening(s, bad, i)); assert.equal(GR.growthOf(s).insight, 20, 'a failure costs nothing'); assert.equal(JSON.stringify(s.player), before);
+  await G.takeAwakening(s, d, offers.findIndex(o => o.type === 'kw'));
+  assert.equal(C.normalizeSheet(JSON.parse(JSON.stringify(s.player)), s.profile, {}).awakenings.length, 1, 'kept on the sheet');
+  s.battle = { status: 'active' }; await assert.rejects(G.offerAwakening(s, d)); s.battle = null;
+  GR.growthOf(s).insight = 50;
+  assert.equal((await G.offerAwakening(s, { ...deps })).length, 3, 'without an aux model the deeds make the offers');
+});
+
+/* 87 */ await test('각성이 전투에서 작동: 특성 피해와 대가 · 나만의 키워드 · 사건 특성은 턴당 한 번', () => {
+  const defs = [{ name: '잔상', holder: 'target', max: 3, at: 'full', burst: 'damage' }];
+  const t = kwBattle(defs, [{ name: '베기', kind: 'physical', power: 40, hits: 3, kw: '잔상:생성3' }]);
+  const me = t.meOf(t.b), foe = t.foeOf(t.b);
+  const base = E.rawDamage(t.b, me, foe, me.skills[0], { rand: 1 });
+  me.awakenings = GR.normalizeAwakenings([{ name: 'a', type: 'trait', when: 'lowHp', gain: { dmg: 20 }, cost: { take: 10 } }]);
+  assert.equal(E.rawDamage(t.b, me, foe, me.skills[0], { rand: 1 }), base);
+  me.hp = 10; assert.ok(Math.abs(E.rawDamage(t.b, me, foe, me.skills[0], { rand: 1 }) / base - 1.2) < 0.01);
+  me.hp = 600; assert.ok(Math.abs(E.traitMul(t.b, foe, me, {}) - 1.1) < 0.001, 'the price is always paid');
+  me.awakenings = GR.normalizeAwakenings(Array.from({ length: 8 }, (_, i) => ({ name: `z${i}`, type: 'trait', when: 'opening', gain: { dmg: 25 } })));
+  assert.ok(E.traitMul(t.b, me, foe, {}) <= 1.4 + 1e-9, 'stacking is capped');
+  me.awakenings = GR.normalizeAwakenings([{ name: 'k', type: 'kw', kw: '잔상', set: { max: 6 } }]);
+  const r = t.use(t.b, '베기');
+  assert.ok(!r.events.some(e => e.t === 'kwburst') && E.kwCount(t.foeOf(r.battle), '잔상') === 3, 'their own limit is 6');
+  const u = kwBattle(defs, [{ name: '베기', kind: 'physical', power: 10 }]);
+  const f = u.foeOf(u.b); f.skills = [C.normalizeSkill({ name: '연타', kind: 'physical', power: 10, hits: 4, acc: 100 })]; u.b.intents = { [f.id]: { type: 'skill', skill: '연타', target: 'player' } };
+  const m2 = u.meOf(u.b); m2.sp = 10; m2.awakenings = GR.normalizeAwakenings([{ name: '버팀', type: 'trait', on: 'hurt', gain: { sp: 5 } }]);
+  const r2 = u.use(u.b, '베기');
+  assert.equal(r2.events.filter(e => e.t === 'awaken').length, 1);
+});
+
+/* 88 */ await test('성장은 다시 하기와 함께 되돌아가고, 처음부터 다시 만든 시트에는 쓴 포인트가 돌아온다', async () => {
+  const s = freshParty('grow'); const set = { ...SET };
+  const foe = s.battle.st.fighters.find(f => f.side === 'enemy'); foe.threat = 'boss';
+  s.battle.status = s.battle.st.status = 'win';
+  G.finishBattle(s, set); G.finishBattle(s, set);
+  assert.ok(s.battle.gained === null || s.growth.level >= 1); const xp = s.growth.xp + s.growth.level * 1000;
+  assert.ok(xp > 1000); assert.equal(Object.keys(s.growth.log).length, 1);
+  s.battle.resultPending = true; assert.ok(G.retryBattle(s, set)); assert.ok(!s.growth || (GR.growthOf(s).xp === 0 && GR.growthOf(s).level === 1));
+  const off = freshParty('grow2'); off.battle.status = off.battle.st.status = 'win'; G.finishBattle(off, { ...SET, battleGrowth: false }); assert.ok(!off.battle.gained);
+  const z = growState(); won(z); GR.raiseOne(z, z.profile, 'STR'); assert.equal(GR.growthOf(z).points, 1);
+  z.player.awakenings = GR.normalizeAwakenings([{ name: 'a', type: 'trait', gain: { dmg: 5 } }]);
+  await G.ensurePlayer(z, { ...deps, persona: () => ({ name: '한결', text: '검사' }) }, { force: true });
+  assert.equal(GR.growthOf(z).points, 2); assert.equal(z.player.awakenings.length, 1, 'awakenings survive a rebuild');
+});
+
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);
 const failed = results.filter(r => r[0] === '✖').length;
 console.log(failed ? `\n${failed}개 실패` : `\n전부 통과 (${results.length}개)`);

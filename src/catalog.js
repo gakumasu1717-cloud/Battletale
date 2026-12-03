@@ -952,8 +952,13 @@ export function normalizeSheet(raw, profile, { side = 'enemy', seed = '' } = {})
     trait: traitId(r.trait ?? r.role_passive ?? r.passiveTag),
     customPassive: safeCustomPassive(r.customPassive),
     lines: safeLines(r.lines),
+    ...(Array.isArray(r.awakenings) && r.awakenings.length ? { awakenings: cleanAwakenings(r.awakenings) } : {}),
   };
 }
+
+let cleanAwakenings = () => [];
+/** growth.js hands in its sanitizer (it needs this module, so it cannot be imported from here). */
+export const useAwakeningCleaner = fn => { cleanAwakenings = fn; };
 
 function safeCustomPassive(raw) {
   if (!raw || typeof raw !== 'object') return null;

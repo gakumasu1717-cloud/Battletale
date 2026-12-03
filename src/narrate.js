@@ -46,6 +46,7 @@ export function eventLine(e, { lang = 'ko', showRolls = true, hp = true } = {}) 
     case 'hpcost': return ko ? `  · ${e.who} 「${e.skill}」에 HP ${e.dmg}를 바침 (${e.from}%→${e.to}%)` : `  ${e.who} pays ${e.dmg} HP to use "${e.skill}" (HP ${e.from}% → ${e.to}%).`;
     case 'combo': return ko ? `  ✦ 연계 발동! ${e.target} 상대로 위력 ×${e.mul}` : `  COMBO: the condition is met against ${e.target}, power ×${e.mul}.`;
     case 'consume': return ko ? `  · ${e.who}의 ${stName(e.status, 'ko')}이(가) 터지며 사라짐` : `  ${e.who}'s ${stName(e.status, 'en')} is consumed by the blow.`;
+    case 'awaken': return ko ? `  ✦ ${e.who}의 각성 「${e.name}」` : `  ${e.who}'s awakened "${e.name}" answers.`;
     case 'fielduse': return ko ? (e.kind === 'spot' ? `▶ ${e.who}: 「${e.name}」을(를) 차지` : `▶ ${e.who}: 전장의 「${e.name}」 이용${e.targets?.length ? ` → ${e.targets.join(', ')}` : ''}`) : e.kind === 'spot' ? `${e.who} takes the ${e.name} and braces there.` : `${e.who} uses the ${e.name}${e.targets?.length ? ` against ${e.targets.join(', ')}` : ''}.`;
     case 'fieldlate': return ko ? `▶ ${e.who}: 「${e.name}」을(를) 노렸지만 한발 늦음` : `${e.who} goes for the ${e.name} but is too late.`;
     case 'spotlost': return ko ? `  · ${e.who} 「${e.name}」에서 밀려남` : `  ${e.who} is knocked off the ${e.name} by ${e.by}.`;
@@ -253,6 +254,7 @@ export function pkLines(events, { showRolls = true } = {}) {
       case 'rest': L(`${j(e.who, '은', '는')} 숨을 고르며 기력을 회복했다!`); break;
       case 'hpcost': L(`${j(e.who, '은', '는')} 몸을 깎아 힘을 끌어냈다!`); break;
       case 'combo': L('연계가 터졌다!'); break;
+      case 'awaken': L(`${e.who}의 「${e.name}」`); break;
       case 'fielduse': L(e.kind === 'spot' ? `${j(e.who, '이', '가')} ${j(e.name, '을', '를')} 차지했다.` : `${j(e.who, '이', '가')} ${j(e.name, '을', '를')} 이용했다!`); break;
       case 'fieldlate': L(`${j(e.who, '은', '는')} ${j(e.name, '을', '를')} 노렸지만 한발 늦었다.`); break;
       case 'spotlost': L(`${j(e.who, '은', '는')} ${e.name}에서 밀려났다!`); break;
