@@ -587,7 +587,7 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
   const loreQueries = [];
   let auxCalls = 0;
   const deps = {
-    settings: () => ({ ...SET, autoRegister: true, forgeLore: 'auto' }),
+    settings: () => ({ ...SET, autoRegister: true, forgeLore: 'auto', autoKit: false }),
     auxReady: () => true,
     persona: () => ({ name: '한결', text: 'C급 검사' }),
     scene: () => '흑기사 발렌틴이 고블린 둘을 이끌고 나타났고, 세라가 옆에 섰다.',
@@ -950,8 +950,10 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
 });
 
 /* 53 */ await test('챗/캐릭터별 활성화 우선순위: 전역 off > 채팅 설정 > 캐릭터 설정 > 옵트인 > 기본', () => {
-  // Default ON
-  assert.equal(G.resolveEnabled({ settings: { enabled: true }, state: {}, charKey: 'a.png', charName: '앨리스' }).enabled, true);
+  // Default OFF until the character is switched on
+  assert.equal(G.resolveEnabled({ settings: { enabled: true }, state: {}, charKey: 'a.png', charName: '앨리스' }).enabled, false);
+  assert.equal(G.resolveEnabled({ settings: { enabled: true }, state: { player: {}, battle: {} }, charKey: 'a.png' }).enabled, false);
+  assert.equal(G.resolveEnabled({ settings: { enabled: true, charEnabled: { 'a.png': 'on' } }, state: {}, charKey: 'a.png' }).enabled, true);
   // Global OFF overrides chat ON and char ON
   assert.equal(G.resolveEnabled({ settings: { enabled: false, charEnabled: { 'a.png': 'on' } }, state: { chatEnabled: 'on' }, charKey: 'a.png' }).enabled, false);
   // Per-character OFF disables chats for that character
@@ -966,9 +968,6 @@ const pkSheet = (o, side = 'enemy') => C.normalizeSheet({ hp: 500, sp: 200, stat
   const rChatOff = G.resolveEnabled({ settings: { enabled: true, charEnabled: { 'a.png': 'on' } }, state: { chatEnabled: 'off' }, charKey: 'a.png' });
   assert.equal(rChatOff.enabled, false);
   assert.equal(rChatOff.reason, 'chat-off');
-  // Opt-in global default: OFF until activated, unless character is explicitly ON
-  assert.equal(G.resolveEnabled({ settings: { enabled: true, optIn: true }, state: {}, charKey: 'b.png' }).enabled, false);
-  assert.equal(G.resolveEnabled({ settings: { enabled: true, optIn: true, charEnabled: { 'b.png': 'on' } }, state: {}, charKey: 'b.png' }).enabled, true);
   // Legacy state.disabled & settings.exclude backward compatibility
   assert.equal(G.resolveEnabled({ settings: { enabled: true }, state: { disabled: true }, charKey: 'a.png' }).enabled, false);
   assert.equal(G.resolveEnabled({ settings: { enabled: true, exclude: '일상봇, 비서' }, state: {}, charKey: 'x.png', charName: '일상봇' }).enabled, false);
@@ -1936,6 +1935,30 @@ const won = (s, id = 'b1', marks = { comeback: 1 }) => GR.bookBattle(s, s.profil
   const b = E.createBattle({ party: [hero()], enemies: [old, C.normalizeSheet({ name: '거대 괴수', tier: 'C', threat: 'boss', skills: ['물기: 물리 60'] }, PROFILE, { side: 'enemy' })], profile: PROFILE, seed: 'role' });
   assert.equal(b.fighters.find(f => f.name === '모르간').threat, 'normal');
   assert.equal(b.fighters.find(f => f.name === '거대 괴수').threat, 'boss', 'an unnamed monster may still be one');
+});
+
+/* 90 */ await test('도감에 새로 들어오는 캐릭터: 키트 설정이 켜져 있으면 전투 중 등장한 주요 인물도 고유 효과를 같이 코딩한다', async () => {
+  const s = G.stateOf({}); s.profile = PROFILE;
+  s.player = { ...C.normalizeSheet({ name: '한결', tier: 'C', hp: 500, sp: 200, stats: { STR: 40, AGI: 40, END: 40, INT: 40, SEN: 40, LUK: 30 } }, PROFILE, { side: 'ally' }), id: 'player', isPlayer: true };
+  const store = new Map();
+  const codex = { list: () => [...store.values()], put: e => store.set(e.id, e) };
+  const sent = [];
+  const d = {
+    settings: () => ({ ...SET, autoRegister: true, forgeLore: 'never' }), auxReady: () => true, persona: () => ({ name: '한결', text: '' }),
+    scene: () => '발렌틴이 나타났다.', mentions: () => '', character: () => '', rosterBrief: () => '', codex, toast: () => {}, trace: () => {},
+    auxJson: async msgs => {
+      sent.push(msgs.map(m => m.content).join('\n'));
+      if (sent.length === 1) return { mode: 'party', title: 't', enemies: [{ kind: 'major', name: '발렌틴', concept: '기사' }] };
+      return { name: '발렌틴', tier: 'C', hp: 500, stats: { STR: 50 }, skills: ['흑염참: 물리 80', '찌르기: 물리 60'],
+        kit: { passive: { name: '흑염', desc: 'x', code: "if (ctx.hook === 'afterAttack') fx.flag('echo', 1);" }, skills: [{ skill: '흑염참', name: '불씨', code: "if (ctx.hook === 'onUse') fx.flag('mark', 1);" }] } };
+    },
+  };
+  await G.forgeSpec(s, d, { hint: '' });
+  assert.equal(sent.length, 2, 'the sheet call carries the code: no extra call');
+  assert.match(sent[1], /Coded kit — design it WITH the sheet/);
+  const e = [...store.values()].find(x => x.name === '발렌틴');
+  assert.equal(e.sheet.customPassive?.name, '흑염');
+  assert.equal(e.sheet.skills.find(k => k.name === '흑염참')?.customFx?.name, '불씨');
 });
 
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);

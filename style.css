@@ -1656,3 +1656,31 @@
 #bt-panel .gr-offer { padding: 8px 10px; border: 1px solid #5a4d22; border-radius: 8px; background: #17150f; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
 #bt-panel .gr-offer em { font-style: normal; color: #f0cf86; } #bt-panel .gr-offer small { color: var(--bt-dim, #a9adb8); }
 #bt-panel .gr-own { margin-top: 6px; font-size: 12px; } #bt-panel .gr-own div { padding: 3px 0; border-top: 1px solid #2a2d36; } #bt-panel .gr-own span { color: var(--bt-dim, #a9adb8); }
+
+/* ===================== v0.28 hex floor, foot tiles, move callout ===================== */
+#bt-panel .stg { background: radial-gradient(80% 70% at 50% 100%, color-mix(in srgb, var(--mt, #2a6f8a) 14%, #0c1420), #070a10 78%); }
+#bt-panel .stg-hex { position: absolute; left: -20%; right: -20%; top: 24%; bottom: -30%; pointer-events: none; z-index: 0;
+  background:
+    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='90' height='52'><path d='M0 26L15 0H45L60 26L45 52H15Z M60 26H90' fill='none' stroke='%2360dcff' stroke-opacity='.42' stroke-width='1.3'/></svg>") 0 0 / 54px auto repeat,
+    radial-gradient(60% 55% at 50% 40%, #2fb8ff1f, transparent 70%);
+  transform: perspective(760px) rotateX(34deg); transform-origin: 50% 0;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 28%, #000 82%, transparent 100%); mask-image: linear-gradient(180deg, transparent 0%, #000 28%, #000 82%, transparent 100%); }
+#bt-panel .su-tile { position: absolute; bottom: 0; left: 50%; width: 104%; min-width: 46px; transform: translate(-50%, 48%); z-index: -1; overflow: visible; pointer-events: none; }
+#bt-panel .su-tile polygon { fill: #45d4ff24; stroke: #45d4ffb0; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#bt-panel .su.enemy .su-tile polygon { fill: #ff557024; stroke: #ff5570b0; }
+#bt-panel .su.p-atk .su-tile polygon, #bt-panel .su.p-cast .su-tile polygon { fill: color-mix(in srgb, currentColor 0%, #ffffff30); stroke: #fff; stroke-width: 2.5; }
+#bt-panel .su.p-atk .su-tile, #bt-panel .su.p-cast .su-tile { filter: drop-shadow(0 0 6px #7fe6ff); }
+#bt-panel .su.enemy.p-atk .su-tile, #bt-panel .su.enemy.p-cast .su-tile { filter: drop-shadow(0 0 6px #ff7a8c); }
+#bt-panel .su.p-hit .su-tile polygon { animation: su-tile-hit var(--cd, 1.3s) ease-out both; }
+@keyframes su-tile-hit { 0%, 45% { fill: transparent; } 52% { fill: #ffffff66; stroke: #fff; } 100% { } }
+#bt-panel .su.down .su-tile { opacity: .3; filter: grayscale(1); }
+#bt-panel .su.tgt .su-tile polygon, #bt-panel .su.sel .su-tile polygon { stroke: #ffd24a; fill: #ffd24a2e; }
+#bt-panel .stg-call { position: absolute; left: 50%; top: 10%; transform: translateX(-50%); z-index: 2100; display: flex; align-items: center; gap: 9px; max-width: 96%; padding: 6px 22px;
+  background: linear-gradient(90deg, transparent, #060a12eb 14%, #060a12eb 86%, transparent); border-top: 1px solid var(--cc); border-bottom: 1px solid var(--cc);
+  font-size: 14px; white-space: nowrap; overflow: hidden; pointer-events: none; animation: sc-in .28s ease-out both; }
+#bt-panel .stg-call .sc-who { font-weight: 700; }
+#bt-panel .stg-call .sc-move { color: #fff; font-weight: 800; font-size: 18px; letter-spacing: .02em; text-shadow: 0 0 10px var(--cc), 0 0 2px var(--cc); }
+#bt-panel .stg-call .sc-move::before { content: '「'; opacity: .7; } #bt-panel .stg-call .sc-move::after { content: '」'; opacity: .7; }
+#bt-panel .stg-call i { font-style: normal; color: var(--cc); font-size: 12px; }
+#bt-panel .stg-call .sc-to { overflow: hidden; text-overflow: ellipsis; }
+@keyframes sc-in { from { opacity: 0; transform: translate(-50%, -6px) scaleX(.9); } to { opacity: 1; transform: translate(-50%, 0) scaleX(1); } }

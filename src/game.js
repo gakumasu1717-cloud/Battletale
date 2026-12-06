@@ -69,7 +69,7 @@ export function stateOf(meta) {
 
 /**
  * Resolve whether BattleTale is active for the current chat + character.
- * Precedence: global off → per-chat override → per-character override → opt-in default → default on.
+ * Precedence: global off → per-chat override → per-character override → default off.
  */
 export function resolveEnabled({ settings = {}, state = null, charKey = '', charName = '' } = {}) {
   const chatMode = state?.chatEnabled === 'on' || state?.chatEnabled === 'off'
@@ -88,11 +88,8 @@ export function resolveEnabled({ settings = {}, state = null, charKey = '', char
   if (chatMode === 'on') return { enabled: true, reason: 'chat-on', chatMode, charMode };
   if (charMode === 'off') return { enabled: false, reason: 'char-off', chatMode, charMode };
   if (charMode === 'on') return { enabled: true, reason: 'char-on', chatMode, charMode };
-  if (settings?.optIn) {
-    const active = !!(state?.activated || state?.brief || state?.player || state?.battle);
-    return { enabled: active, reason: active ? 'optin-active' : 'optin-wait', chatMode, charMode };
-  }
-  return { enabled: true, reason: 'default-on', chatMode, charMode };
+  // Off unless this character (or this chat) has been switched on.
+  return { enabled: false, reason: 'default-off', chatMode, charMode };
 }
 
 export const profileOf = s => (s.profile ? s.profile : normalizeProfile(DEFAULT_PROFILE));
@@ -716,8 +713,8 @@ export async function forgeSpec(s, deps, { hint = '' } = {}) {
         const raw = await deps.auxJson(sheetMessages({
           profile, lore: '', own: matched.text, story, brief,
           persona: item.concept || `${name} (${side === 'ally' ? '아군' : '적'})`,
-          personaName: name, npc: true, card, scene, roster,
-        }), { maxTokens: 2400 });
+          personaName: name, npc: true, card, scene, roster, codeKit: kitInSheet(deps),
+        }), { maxTokens: kitInSheet(deps) ? 5200 : 2400 });
         if (raw && typeof raw === 'object') {
           const merged = {
             ...raw,
@@ -733,6 +730,8 @@ export async function forgeSpec(s, deps, { hint = '' } = {}) {
           majorLogs.push(`${merged.name} (${matched.names?.length ? `로어 ${matched.names.length}건` : '대화 기반'})`);
           if (settings.autoRegister !== false) {
             const entry = registerCharacter(s, deps, merged, { side });
+            // With the kit setting on, a new dex character comes with its own coded passive and skill effects.
+            if (await codeKit(s, deps, entry.sheet, raw.kit ?? {}, { concept: item.concept ?? '' }).catch(() => null)) deps.codex?.put(entry);
             const base = clone(rosterSheet(s, entry));
             return { ...base, codexId: entry.id, _src: 'major', row: merged.row ?? base.row, intel: merged.intel ?? 2, threat: merged.threat ?? base.threat, style: merged.style ?? base.style, hp: base.hp > 0 ? base.hp : base.maxHp, maxHp: base.maxHp };
           }

@@ -400,13 +400,21 @@ function stageUnit(F, ctx, side, p, cam) {
   const slash = hitPose === 'hit' ? `<div class="su-slash" style="--c:${cam.color ?? '#fff'}"></div>` : hitPose === 'aid' ? '<div class="su-aid"></div>' : '';
   const fill = Math.max(0.5, Math.min(1, Number(art?.fill) || 1));
   return `<div class="su ${side} ${has} ${role} ${hitPose ? `p-${hitPose}` : ''} ${ko} ${cs.cls}" style="left:${p.x.toFixed(2)}%;top:${p.y}%;--h:${(p.h / fill).toFixed(2)};z-index:${p.z};--tc:${typeHex(t)}" ${!F.down || fx.length ? `data-act="pk:pick" data-v="${h(F.name)}"` : ''}>
-    <div class="su-shadow"></div>
+    <svg class="su-tile" viewBox="0 0 100 40" aria-hidden="true"><polygon points="22,1 78,1 99,20 78,39 22,39 1,20"/></svg><div class="su-shadow"></div>
     <div class="su-fig"><div class="su-flip ${flip ? 'flip' : ''}">${fig}</div>${slash}</div>${role === 'p-cast' ? `<div class="su-aura" style="--cc:${cam.color ?? '#ffd98a'}"><i></i><i></i><i></i></div>` : ''}
     <div class="su-plate"><div class="su-name"><b${ctx?.ink?.[h(F.name)] ? ` style="color:${ctx.ink[h(F.name)]}"` : ''}>${h(F.name)}</b>${F.threat === 'boss' ? '<em>보스</em>' : F.threat === 'elite' ? '<em>정예</em>' : ''}</div>
       <div class="su-hp"><div class="ur-trail" style="width:${Math.max(from, pct)}%" data-to="${pct}"></div><div class="pk-hp-fill ${F.hpUnknown ? 'u' : hpCls(pct)}" style="width:${from}%" data-to="${pct}"></div></div>
       ${F.sp != null && F.maxSp > 0 ? `<div class="su-sp"><div style="width:${clamp(Math.round(F.sp / Math.max(1, F.maxSp) * 100), 0, 100)}%"></div></div>` : ''}
       ${state || sts ? `<div class="su-st">${state ? `<b>${state}</b> ` : ''}${h(sts)}</div>` : ''}${kwChips(F.kw, ctx?.keywords)}${intent}</div>
     ${pops}</div>`;
+}
+/** Who uses what on whom, large over the stage while the camera is on it. */
+function stageCall(cam, ctx) {
+  if (!cam?.actor || !cam.move) return '';
+  const ink = n => ctx?.ink?.[h(n)] ?? '#fff';
+  const hits = (cam.targets ?? []).map(x => x.name);
+  const to = hits.length ? `<i>▶</i><span class="sc-to">${hits.slice(0, 3).map(n => `<b style="color:${ink(n)}">${h(n)}</b>`).join(', ')}${hits.length > 3 ? ` 외 ${hits.length - 3}` : ''}</span>` : '';
+  return `<div class="stg-call" style="--cc:${cam.color ?? '#ffd98a'}"><b class="sc-who" style="color:${ink(cam.actor)}">${h(cam.actor)}</b><span class="sc-move">${h(cam.move)}</span>${to}</div>`;
 }
 export function stageScene(V, ctx, { box = '' } = {}) {
   const foes = V.foes ?? [], allies = V.allies ?? [];
@@ -431,7 +439,7 @@ export function stageScene(V, ctx, { box = '' } = {}) {
   const moodId = lead?.types?.[0]?.id;
   const units = [...allies.map(F => stageUnit(F, ctx, 'ally', pos[F.name], cam)), ...foes.map(F => stageUnit(F, ctx, 'enemy', pos[F.name], cam))].join('');
   return `<div class="stg ${camCls}" style="aspect-ratio:${aspect};--el:${Math.max(0, ctx?.camEl ?? 0)}ms;--cd:${ctx?.camMs ?? 1300}ms;${moodId ? `--mt:${typeHex(moodId)};` : ''}">
-      <div class="stg-world" style="width:${(k * 100).toFixed(1)}%;${camVars}">${units}</div>
+      <div class="stg-world" style="width:${(k * 100).toFixed(1)}%;${camVars}"><div class="stg-hex"></div>${units}</div>${stageCall(cam, ctx)}
       <div class="stg-hud"><span>아군 ${allies.filter(F => !F.down).length}/${allies.length}</span>${V.place ? `<span class="stg-where">${h(V.place)}</span>` : ''}<span>적 ${foes.filter(F => !F.down).length}/${foes.length}</span></div>
     </div>${box}${V.banner ?? ''}`;
 }

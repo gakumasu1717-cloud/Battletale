@@ -260,11 +260,10 @@ const SETTINGS = [
     { key: 'length', type: 'select', label: '전투 길이', options: [['1', '지금처럼'], ['0.7', '조금 길게'], ['0.5', '길게'], ['0.35', '아주 길게']], hint: '피해 크기를 줄여 턴 수를 늘려요. 길수록 키워드가 중요해져요. 다음 전투부터 적용돼요.' },
     { key: 'battleGrowth', type: 'check', label: '전투 성장 (경험치·각성)', hint: '큰 전투 뒤 경험치와 깨달음을 얻어요. 수치는 지금 등급의 상한까지만 오르고, 등급은 스토리가 정해요.' },
     { key: 'autoKeywords', type: 'check', label: '기초 설정 때 세계관 공용 키워드도 만들기', hint: '세계관과 인물을 훑어 전투 키워드 4~5개를 만들고 모의전으로 확인해요. 보조모델을 1~2번 더 불러요.' },
-    { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 인물 한꺼번에 찾기에는 적용하지 않아요.' },
+    { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 도감에 새로 들어오는 캐릭터(직접 만들기, 인물 한꺼번에 찾기, 전투 중 새로 등장한 주요 인물) 모두에 적용돼요.' },
     { key: 'customPassives', type: 'check', label: '주요 캐릭터 고유 부가효과 스크립트 허용', hint: '보조모델이 코딩하고 보안 검증을 통과한 패시브를 채팅에서 켰을 때 실행해요. 코딩 능력이 충분한 중·상급 보조모델 권장' },
     { key: 'autoPlay', type: 'select', label: '전투 메시지 자동 넘김', options: [['0', '끔 (탭해서 넘김)'], ['900', '빠르게'], ['1300', '보통 (기본)'], ['1900', '느리게']], hint: '탭하면 언제든 바로 다음으로' },
     { key: 'showFab', type: 'check', label: '화면에 떠 있는 패널 버튼도 쓰기', hint: '기본은 채팅창 옆 확장 메뉴에서 열어요' },
-    { key: 'optIn', type: 'check', label: '새 채팅은 켜기 전까지 쉬기', hint: '켜면 처음 여는 채팅엔 아무것도 주입하지 않아요. 이미 시트·전투·기초 설정이 있는 채팅은 그대로 켜져 있어요.' },
     { key: 'exclude', type: 'text', label: '제외할 캐릭터 (쉼표)', ph: '예: 일상봇, 비서' },
   ]],
   ['보조모델', [
@@ -352,15 +351,14 @@ const ACT_REASON_KO = {
   'chat-on': '이 채팅에서 켬',
   'char-off': '이 캐릭터에서 끔',
   'char-on': '이 캐릭터에서 켬',
-  'optin-wait': '새 채팅 대기 중 (옵트인)',
-  'optin-active': '이 채팅 활성화됨',
+  'default-off': '기본값 (꺼짐) · 캐릭터에서 켜 주세요',
   'default-on': '기본값 (켜짐)',
 };
 
 function activationCard({ showList = false } = {}) {
   const info = api.activationInfo?.();
   if (!info) return '';
-  const seg = (act, cur) => [['inherit', '기본'], ['on', '켜기'], ['off', '끄기']].map(([v, l]) =>
+  const seg = (act, cur) => [['inherit', '기본(꺼짐)'], ['on', '켜기'], ['off', '끄기']].map(([v, l]) =>
     `<button class="bt-seg-b ${cur === v ? 'on' : ''} ${v === 'on' ? 'is-on' : v === 'off' ? 'is-off' : ''}" data-act="${act}" data-v="${v}">${l}</button>`).join('');
   const set = api.settings();
   const entries = showList ? Object.entries(set.charEnabled ?? {}).filter(([, m]) => m === 'on' || m === 'off') : [];
@@ -665,7 +663,7 @@ function battleTab(s) {
   const busy = api.busy();
   const actInfo = api.activationInfo?.();
   if (actInfo && !actInfo.enabled) {
-    return `${activationCard()}<div class="bt-empty">현재 이 채팅에서는 BattleTale이 꺼져 있어요.<br><small>프롬프트 주입과 전투 감지가 동작하지 않아요. 위 버튼으로 이 채팅이나 캐릭터만 바로 켤 수 있어요.</small></div>`;
+    return `${activationCard()}<div class="bt-empty">현재 이 채팅에서는 BattleTale이 꺼져 있어요.<br><small>프롬프트 주입과 전투 감지가 동작하지 않아요. 기본은 꺼져 있어요. 위에서 <b>이 캐릭터 → 켜기</b>를 누르면 이 캐릭터의 모든 채팅에서 켜져요.</small></div>`;
   }
   const pBanner = personaBanner(busy);
   if (api.ui.preview && (!b || b.status !== 'active')) return `${pBanner}${previewCard(s, api.ui.preview, busy)}`;
@@ -926,7 +924,8 @@ function camPlan(events, sys = 'world') {
   const t = use?.element && !['none', 'physical'].includes(use.element) ? typeIn(use.element, sys) : 'normal';
   // Nothing landing on anyone else (a self buff, a guard, a charge): the actor powers up on screen instead.
   const cast = !!actor && !targets.length;
-  return { actor, targets, ko, cast, color: t === 'normal' && cast ? '#ffd98a' : TYPE_HEX[t] ?? '#e8e8e8' };
+  const move = !use ? '' : use.t === 'use' ? (use.skill || '기본 공격') : use.t === 'item' ? use.item : use.t === 'improv' ? (use.desc || '임기응변') : use.t === 'charge' ? `${use.skill} 충전` : ({ defend: '방어', rest: '휴식', swap: '자리 이동', protect: '방어 자세', flee: '도망', switch: '교체', sendout: '등장' }[use.t] ?? '');
+  return { actor, targets, ko, cast, move: String(move ?? '').slice(0, 24), color: t === 'normal' && cast ? '#ffd98a' : TYPE_HEX[t] ?? '#e8e8e8' };
 }
 
 function resultScreen(s, b) {

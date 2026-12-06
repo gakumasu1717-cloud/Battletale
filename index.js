@@ -20,7 +20,7 @@ import { mountPanel, togglePanel, refreshPanel, refreshTrace, renderCards, setti
 const NAME = 'battletale';
 const PROMPT_KEY = 'BATTLETALE';
 const DEFAULTS = {
-  enabled: true, exclude: '', optIn: false, charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true, autoKeywords: true, battleGrowth: true,
+  enabled: true, exclude: '', charEnabled: {}, charLabels: {}, customPassives: true, autoKit: true, autoKeywords: true, battleGrowth: true,
   tokenizerMode: 'auto', geminiTokenKey: '', geminiTokenModel: 'gemini-2.5-flash',
   auxSource: 'main', auxProfile: '', auxUrl: '', auxKey: '', auxModel: '', auxMaxTokens: 10000, auxTemp: 0.4, auxTopP: null, auxReasoning: '', auxJsonMode: false, auxExtra: '', auxHeaders: '', auxProfilePreset: false, auxOverride: false, auxProfileModel: '', auxMaxInput: 16000, castScene: 20, sheetScene: 4, castBatch: 4, difficulty: 'normal', spCostScale: '1.3', auxCommands: true, sceneSize: 3, forgeLore: 'auto',
   startMode: 'hybrid', startTrigger: 'button', suggestStart: true, statTag: 'stat', statSync: 'all', trackChanges: true, loreBooks: '', loreBudget: 14000,
@@ -756,21 +756,26 @@ const panelApi = {
       const known = new Set((deps().codex.all?.() ?? deps().codex.list()).flatMap(e => [e.name, ...(Array.isArray(e.sheet?.aliases) ? e.sheet.aliases : [])]).map(x => String(x).trim()));
       const isMe = c => c?.isPlayer === true || c?.role === 'player';
       const list = (Array.isArray(r?.characters) ? r.characters : []).filter(c => c?.name && !known.has(String(c.name).trim()) && (includePlayer || !isMe(c))).slice(0, limit + (includePlayer ? 1 : 0));
-      const fresh = [];
+      const fresh = [], kits = [];
       for (const c of list) {
         const concept = String(c.concept ?? '').slice(0, 400);
         if (isMe(c)) {
           s.playerConcept = s.playerConcept || concept;
           applyPlayerSheet(s, deps(), { ...c, desc: c.desc || concept.slice(0, 200) });
+          if (kitInSheet(deps()) && s.player) kits.push(codeKit(s, deps(), s.player, {}, { concept }).catch(() => null));
           fresh.push('player');
           continue;
         }
         const raw = { ...c, name: String(c.name).slice(0, 40), desc: c.desc || concept.slice(0, 200), aliases: Array.isArray(c.aliases) ? c.aliases.map(String).slice(0, 4) : [] };
         if (!raw.skills?.length) { raw.skills = []; }   // a bare entry still registers; reroll fills it
         const e = registerCharacter(s, deps(), raw, { side: 'enemy' });
-        deps().codex.put({ ...e, concept, why: String(c.why ?? '').slice(0, 120) });
+        const put = () => deps().codex.put({ ...e, concept, why: String(c.why ?? '').slice(0, 120) });
+        put();
+        // With the kit setting on, every character found also gets its own coded passive and skill effects.
+        if (kitInSheet(deps()) && e.sheet.skills?.length) kits.push(codeKit(s, deps(), e.sheet, {}, { concept }).then(got => { if (got) put(); }).catch(() => null));
         fresh.push(e.id);
       }
+      if (kits.length) { toast(`고유 효과 코딩 중… (${kits.length}명)`); await Promise.all(kits); }
       ui.castFresh = fresh;
       ui.castMore = !!r?.more || !!r?.__truncated;
       ui.cast = null;
