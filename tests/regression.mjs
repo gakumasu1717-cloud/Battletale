@@ -19,7 +19,7 @@ const PROFILE = C.normalizeProfile({ stats: ['STR', 'INT', 'AGI', 'END', 'SEN', 
   { name: 'D', hp: [300, 500], sp: [50, 100], stat: [25, 50] }, { name: 'C', hp: [500, 800], sp: [100, 200], stat: [40, 70] }] });
 const hero = () => ({ ...C.normalizeSheet({ name: '한결', isPlayer: true, tier: 'C', hp: 600, sp: 120, stats: { STR: 60, INT: 30, AGI: 50, END: 50, SEN: 45, LUK: 30 },
   skills: ['섬광 베기: 물리 70', '질주: 강화 자신 스피드+1'] }, PROFILE, { side: 'ally' }), id: 'player', isPlayer: true });
-const SET = { battlefield: false, playMode: 'chat', modes: { party: true, duel: true, stealth: true }, length: 1, auxCommands: false };
+const SET = { playMode: 'chat', modes: { party: true, duel: true, stealth: true }, length: 1, auxCommands: false };
 const deps = { settings: () => SET, auxReady: () => false, toast: () => {}, trace: () => {}, cache: { get: () => null, set: () => {} },
   persona: () => ({ name: '한결', text: '' }), statFields: () => null, scene: () => '', lore: async () => '', character: () => '', codex: { list: () => [], put: () => {}, remove: () => {} } };
 
@@ -1833,71 +1833,6 @@ const kwBattle = (defs, mine, theirs = ['가만히: 강화']) => {
   assert.equal(s.deeds.length, 0);
   const dd = KWX.deedsOf({ status: 'win', name: '나', history: [{ events: [{ t: 'use', who: '나', skill: 'a' }, { t: 'hit', who: '적', target: '나', to: 12 }, { t: 'kwspend', who: '나', name: '균열', steal: true }] }] });
   assert.deepEqual(dd.marks, { comeback: 1, spend: 1, steal: 1 });
-});
-
-const FLD = await import(here + 'field.js');
-const fieldBattle = (field, { foeHp = 4000, mine } = {}) => {
-  const me = hero(); if (mine) me.skills = mine.map(k => C.normalizeSkill({ acc: 100, cost: 0, ...k }, { maxSp: 200 }));
-  const foe = C.normalizeSheet({ name: '맞수', tier: 'C', threat: 'elite', hp: foeHp, stats: { STR: 5, AGI: 5, END: 50 }, skills: ['가만히: 강화'] }, PROFILE, { side: 'enemy' });
-  const b = E.createBattle({ party: [me], enemies: [foe], profile: PROFILE, seed: 'fld', field, format: 'singles' });
-  return { b, me: x => x.fighters.find(f => f.isPlayer), foe: x => x.fighters.find(f => f.side === 'enemy') };
-};
-
-/* 81 */ await test('전장: 흐름이 턴마다 바뀌고 위력에 반영 · 물건은 한 번 · 자리는 먼저 잡은 쪽', () => {
-  const raw = { desc: '홀', tides: [{ name: '가', up: 'light', down: 'heavy' }, { name: '나', up: 'heavy', down: 'light' }], things: [{ kind: 'object', name: '샹들리에', effect: 'damage', amount: 12 }, { kind: 'spot', name: '계단 위' }] };
-  const t = fieldBattle(raw, { mine: [{ name: '견제', kind: 'physical', power: 40 }, { name: '강타', kind: 'physical', power: 90 }] });
-  const dmg = (b, i) => E.rawDamage(b, t.me(b), t.foe(b), t.me(b).skills[i], { rand: 1 });
-  const plain = { ...t.b, field: null };
-  assert.ok(Math.abs(dmg(t.b, 0) / dmg(plain, 0) - 1.3) < 0.01); assert.ok(Math.abs(dmg(t.b, 1) / dmg(plain, 1) - 0.85) < 0.01);
-  assert.ok(Math.abs(dmg({ ...t.b, turn: 2 }, 1) / dmg(plain, 1) - 1.3) < 0.01, 'the next turn favours the other');
-  let r = E.resolveTurn(t.b, [{ actor: 'player', type: 'field', thing: '샹들리에' }]);
-  if (r.events.some(e => e.t === 'fielduse' && e.who === '한결')) assert.ok(r.events.some(e => e.t === 'hit' && e.label === '샹들리에'));
-  const r2 = E.resolveTurn(r.battle, [{ actor: 'player', type: 'field', thing: '샹들리에' }]);
-  assert.ok(r2.events.some(e => e.t === 'fieldlate' && e.who === '한결') && r2.events.some(e => e.t === 'use' && e.who === '한결'), 'too late still attacks');
-  const s = fieldBattle({ ...raw, tides: [] });
-  s.b.field.things[1].owner = s.me(s.b).id;
-  assert.ok(E.fieldMul(s.b, s.me(s.b), s.foe(s.b), { power: 50 }) > 1.15); assert.ok(E.fieldMul(s.b, s.foe(s.b), s.me(s.b), { power: 50 }) < 0.85);
-  assert.equal(FLD.thingBlocked(s.b, s.foe(s.b), s.b.field.things[1]), '한결이(가) 차지');
-});
-
-/* 82 */ await test('전장: 위험은 예고되고, 방어하면 피하고, 전장이 마무리하지 않으며, 다음 국면으로 바뀐다 · 같은 입력 같은 결과', () => {
-  const raw = { desc: '홀', tides: [{ name: '가', up: 'light' }], things: [{ kind: 'object', name: '돌', effect: 'heal' }], timer: { name: '붕괴', turns: 2, amount: 20 }, next: { desc: '잔해', things: [{ kind: 'object', name: '파편', effect: 'bleed' }], tides: [] } };
-  const t = fieldBattle(raw);
-  t.foe(t.b).hp = 3; t.foe(t.b).threat = 'minion';
-  let r = E.resolveTurn(t.b, [{ actor: 'player', type: 'rest' }]);
-  assert.ok(r.events.some(e => e.t === 'timer' && e.left === 1));
-  const r2 = E.resolveTurn(r.battle, [{ actor: 'player', type: 'defend' }]);
-  assert.ok(r2.events.some(e => e.t === 'blastsafe' && e.who === '한결'));
-  assert.ok(!t.foe(r2.battle).down, 'the field never finishes anyone');
-  assert.ok(r2.events.some(e => e.t === 'shift') && r2.battle.field.things[0].name === '파편' && !r2.battle.field.timer);
-  assert.deepEqual(E.resolveTurn(r.battle, [{ actor: 'player', type: 'defend' }]).events, r2.events);
-  const bad = FLD.normalizeField({ things: [{ name: '<img src=x>', kind: 'object', effect: 'constructor', amount: 999 }], tides: [{ name: 'x', up: '__proto__' }] });
-  assert.ok(!/[<>]/.test(JSON.stringify(bad))); assert.equal(bad.things[0].effect, 'damage'); assert.equal(bad.things[0].amount, 14);
-});
-
-/* 83 */ await test('전장: 무적 배율이면 피해 없음 · 키워드와 반응 · 패널과 글 명령 · 끄기', async () => {
-  const raw = { desc: '홀', things: [{ kind: 'object', name: '기름통', effect: 'damage', amount: 10, react: '균열' }], tides: [] };
-  const p = C.normalizeProfile({ ...PROFILE, keywords: [{ name: '균열', holder: 'target', max: 4 }] });
-  const mk = opt => { const me = hero(); const foe = C.normalizeSheet({ name: '맞수', tier: 'C', hp: 4000, stats: { END: 50, AGI: 1 }, skills: ['가만히: 강화'] }, p, { side: 'enemy' }); const b = E.createBattle({ party: [me], enemies: [foe], profile: p, seed: 'rx', field: raw, format: 'singles', ...opt }); const f = b.fighters.find(x => x.side === 'enemy'); f.kw = { 균열: 3 }; b.intents = { [f.id]: { type: 'defend' } }; return b; };
-  const b = mk({});
-  const f = b.fighters.find(x => x.side === 'enemy'); b.intents[f.id] = { type: 'wait' };
-  const r = E.resolveTurn(b, [{ actor: 'player', type: 'field', thing: '기름통' }]);
-  assert.ok(r.events.some(e => e.t === 'react' && e.n === 3)); assert.equal(E.kwCount(r.battle.fighters.find(x => x.side === 'enemy'), '균열'), 0);
-  const inv = mk({ takeMul: 0 });
-  inv.intents[inv.fighters.find(x => x.side === 'enemy').id] = { type: 'field', thing: '기름통' };
-  const ri = E.resolveTurn(inv, [{ actor: 'player', type: 'rest' }]);
-  assert.equal(ri.battle.fighters.find(x => x.isPlayer).hp, inv.fighters.find(x => x.isPlayer).hp);
-  for (const m of ['party', 'duel']) {
-    const M = (await import(here + `modes/${m}.js`)).default;
-    const st = M.create({ spec: { place: '저택 연회장' }, profile: p, party: [hero()], allies: [], enemies: [C.normalizeSheet({ name: '맞수', tier: 'C', skills: ['a: 물리 40'] }, p, { side: 'enemy' })], seed: 'm', settings: {} });
-    assert.ok(st.field.things.some(t => t.name === '샹들리에'), 'a place without its own field gets one');
-    const act = M.onAct('m:field', '샹들리에', st, { ui: {}, value: () => '' });
-    assert.equal(M.quick(act.body, st).thing, '샹들리에');
-    assert.equal(M.local('샹들리에를 끊어 떨어뜨린다', st)[0].type, 'field');
-    assert.ok(M.menu(st, 'field', { ui: {}, inventory: [] }).some(i => i.act === 'm:field'));
-    assert.match(M.status(st, p, { lang: 'en' }), /Battlefield/);
-    assert.equal(M.create({ spec: {}, profile: p, party: [hero()], allies: [], enemies: [hero()], seed: 'm', settings: { battlefield: false } }).field, null);
-  }
 });
 
 /* 84 */ await test('전투 장면: 막혀서 못 닿은 줄은 앞사람이 아니라 그 행동을 한 사람의 장면에 붙는다', async () => {

@@ -1,14 +1,5 @@
 // Helpers shared by all game modes.
 import { clamp, makeRng, norm } from '../util.js';
-import { thingBlocked, thingText } from '../field.js';
-
-/** The battlefield page of the battle menu. */
-export function fieldMenu(b, f) {
-  const items = (b.field?.things ?? []).filter(t => !t.used).map(t => { const why = thingBlocked(b, f, t); return { label: t.name, meta: t.kind === 'spot' ? '자리' : '물건', sub: why || thingText(t), title: thingText(t), cls: 'plain', act: 'm:field', v: t.name, disabled: !!why }; });
-  return [...items, { label: '돌아가기', cls: 'back', page: 'main' }];
-}
-/** The battlefield thing a text means, or '' when there is none. */
-export const fieldWord = (text, b) => { const k = norm(text); return k ? (b.field?.things ?? []).find(t => norm(t.name) === k)?.name ?? (b.field?.things ?? []).find(t => k.includes(norm(t.name)))?.name ?? '' : ''; };
 
 export const GRADES = ['perfect', 'good', 'miss'];
 export const GRADE_KO = { perfect: '퍼펙트', good: '굿', miss: '미스' };

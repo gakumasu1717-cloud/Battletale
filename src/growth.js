@@ -27,7 +27,7 @@ export function battleXp({ enemies = [], ratio = 1, status }) {
   const part = status === 'win' || status === 'success' ? 1 : status === 'lose' ? 0.5 : status === 'fled' ? 0.25 : 0;
   return Math.round(Math.min(150, base * clamp(ratio, 0.3, 2)) * part);
 }
-const INSIGHT = { comeback: 3, upset: 3, flawless: 2, fieldwin: 2, defeat: 2, breaker: 1, steal: 1, variety: 1, react: 1, endure: 1, burst: 0.5, spend: 0.5, field: 0.5, weather: 0.5 };
+const INSIGHT = { comeback: 3, upset: 3, flawless: 2, defeat: 2, breaker: 1, steal: 1, variety: 1, endure: 1, burst: 0.5, spend: 0.5, };
 export const deedInsight = marks => Math.min(5, Object.entries(marks ?? {}).reduce((a, [k, n]) => a + (INSIGHT[k] ?? 0) * Math.min(2, n), 0));
 
 /* ---------- Numbers inside the rank ---------- */
@@ -73,8 +73,8 @@ export function bookBattle(s, profile, { id, xp, marks, big }) {
 export const canAwaken = s => !!s.player && (s.player.awakenings ?? []).length < MAX_AWAKENINGS && growthOf(s).insight >= insightNeed((s.player.awakenings ?? []).length);
 
 /* ---------- Awakenings ---------- */
-export const COND_KO = { always: '항상', lowHp: '내 HP 40% 이하일 때', highHp: '내 HP 80% 이상일 때', tide: '흐름이 내 공격에 유리할 때', spot: '자리를 차지했을 때', afterField: '전장을 이용한 다음 턴까지', variety: '직전과 다른 기술을 쓸 때', opening: '처음 2턴 동안', foeStatus: '상대가 상태이상일 때', foeKw: '상대에게 키워드가 쌓였을 때', selfKw: '내게 키워드가 쌓였을 때' };
-export const ON_KO = { kill: '적을 쓰러뜨리면', hurt: '피해를 받으면', fielduse: '전장을 이용하면', spend: '키워드를 소비하면' };
+export const COND_KO = { always: '항상', lowHp: '내 HP 40% 이하일 때', highHp: '내 HP 80% 이상일 때', variety: '직전과 다른 기술을 쓸 때', opening: '처음 2턴 동안', foeStatus: '상대가 상태이상일 때', foeKw: '상대에게 키워드가 쌓였을 때', selfKw: '내게 키워드가 쌓였을 때' };
+export const ON_KO = { kill: '적을 쓰러뜨리면', hurt: '피해를 받으면', spend: '키워드를 소비하면' };
 const TYPES = ['kw', 'skill', 'trait', 'learn', 'code'];
 
 /** Sanitize an awakening; null when it says nothing the engine can do. */
@@ -195,8 +195,6 @@ export function plainOffers(sheet, profile, marks = {}) {
     T(['comeback', 'endure', 'defeat'], { type: 'trait', name: '벼랑 끝의 힘', when: 'lowHp', gain: { dmg: 20 }, desc: '몰릴수록 강해진다.' }),
     T(['defeat'], { type: 'trait', name: '꺾이지 않는 몸', when: 'lowHp', gain: { ward: 18 }, desc: '진 싸움에서 버티는 법을 배웠다.' }),
     T(['flawless'], { type: 'trait', name: '흐트러짐 없는 자세', when: 'highHp', gain: { ward: 14 }, desc: '틈을 내주지 않는다.' }),
-    T(['field', 'fieldwin', 'react'], { type: 'trait', name: '지형을 읽는 눈', when: 'afterField', gain: { dmg: 20 }, desc: '주변을 쓴 뒤의 빈틈을 노린다.' }),
-    T(['weather', 'field'], { type: 'trait', name: '자리 잡기', when: 'spot', gain: { dmg: 14, ward: 8 }, desc: '잡은 자리를 놓치지 않는다.' }),
     T(['variety'], { type: 'trait', name: '읽히지 않는 손', when: 'variety', gain: { dmg: 14 }, desc: '같은 수를 되풀이하지 않는다.' }),
     T(['spend', 'steal', 'burst'], d ? { type: 'trait', name: '되감기', on: 'spend', gain: { sp: 8 }, desc: '쓴 만큼 숨을 되찾는다.' } : null),
     T(['breaker', 'upset'], { type: 'trait', name: '기선 제압', when: 'opening', gain: { dmg: 22 }, cost: { take: 5 }, desc: '먼저 몰아붙인다.' }),

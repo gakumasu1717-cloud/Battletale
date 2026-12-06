@@ -1429,7 +1429,7 @@
 #bt-panel .pk-bar { gap: 4px; }
 #bt-panel .pk-bb { background: #1c1f27; border: 1px solid var(--bt-line2, #ffffff38); border-radius: 6px; color: var(--bt-text, #eef0f5); box-shadow: none; font-size: 12.5px; }
 #bt-panel .pk-bb:disabled { opacity: .35; }
-#bt-panel .pk-log { margin-top: 8px; }
+#bt-panel .pk-log { margin: 8px 0; }
 #bt-panel .pk-log > summary { font-size: 12px; color: var(--bt-dim, #b6bbc8); }
 #bt-panel .pk-log > div { font-size: 12.5px; line-height: 1.6; padding: 4px 2px; }
 #bt-panel .pk-log-t { color: var(--bt-dim, #b6bbc8); margin-top: 4px; }
@@ -1646,18 +1646,6 @@
 #bt-panel .su .kw-chip i { display: none; }
 #bt-panel .su .kw-row { flex-wrap: nowrap; gap: 2px; }
 
-/* ===================== v0.26 battlefield strip ===================== */
-#bt-panel .fd { margin: 6px 0; padding: 6px 9px; border: 1px solid var(--bt-line, #3a3d48); border-radius: 8px; background: #14161c; font-size: 12px; }
-#bt-panel .fd-tide { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
-#bt-panel .fd-tide span { color: #f0cf86; }
-#bt-panel .fd-tide small { color: var(--bt-dim, #a9adb8); font-size: 11px; flex-basis: 100%; }
-#bt-panel .fd-things { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-#bt-panel .fd-t, #bt-panel .fd-timer { padding: 1px 7px; border-radius: 5px; border: 1px solid #4a4e5a; background: #1d2028; font-size: 11.5px; line-height: 18px; }
-#bt-panel .fd-t.spot { border-style: dashed; } #bt-panel .fd-t.held { border-style: solid; border-color: #c9a227; }
-#bt-panel .fd-t.used { opacity: .4; text-decoration: line-through; }
-#bt-panel .fd-t small, #bt-panel .fd-timer small { color: var(--bt-dim, #a9adb8); }
-#bt-panel .fd-timer { border-color: #8a4a3a; } #bt-panel .fd-timer.soon { background: #6b2a20; color: #ffe6dc; }
-#bt-panel .fd-on { padding: 0 4px; border-radius: 4px; border: 1px solid #c9a227; color: #f0d98a; font-size: 9.5px; line-height: 14px; white-space: nowrap; }
 
 /* ===================== v0.27 growth ===================== */
 #bt-panel .gr-l { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 3px 0; }

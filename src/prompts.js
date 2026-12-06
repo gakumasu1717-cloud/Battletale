@@ -6,13 +6,6 @@ import { modeOf } from './modes/index.js';
 import { THREAT_LABEL } from './engine.js';
 
 const STATUS_IDS = Object.keys(STATUS).join('|');
-const FIELD_SCHEMA = `{   // the battlefield itself, open to BOTH sides; take every name from what is really in this scene, in the story's language
-    "desc": "where they stand, one short phrase",
-    "tides": [{"name": "what the field is doing this turn", "up": "light|heavy|melee|ranged|physical|magic|<element>", "down": "same list or empty"}],   // 2-3, cycling one per turn; make them pull in different directions
-    "things": [{"kind": "object", "name": "", "effect": "damage|slow|blind|stun|burn|bleed|vulnerable|shield|heal", "amount": 8-13, "area": false, "react": "<a keyword name or empty>"}, {"kind": "spot", "name": "", "desc": ""}],   // 2-3: 1-2 objects (used once by whoever is first) and 1 spot worth holding
-    "timer": {"name": "what is about to happen", "turns": 3-4, "amount": 12-16, "safe": "<name of the spot that is safe, or empty>"},   // or null when nothing in the scene would
-    "next": {"desc": "what the place turns into halfway", "tides": [], "things": []}
-  }`
 
 /* ====================== Aux model: rule analysis ====================== */
 export function ruleMessages({ lore, character, persona, statTag }) {
@@ -283,7 +276,6 @@ A confrontation is starting in the latest scene. Answer with ONE JSON object:
   "outmatched": false,                 // true only with a canon reason the foe outclasses {{user}} (see rules)
   "outmatchedWhy": "",
   "terrain": [{"desc": "short description", "side": "all|ally|enemy", "stages": {"acc": -1}}],
-  "field": ${FIELD_SCHEMA},
   "enemies": [ <sheet> + {"row": "front|back", "intel": 0|1|2, "style": "aggressive|defensive|tricky|balanced|berserker"} ],   // AT MOST 8 — a bigger crowd is described in "why" and fielded as its 8 most dangerous members (or one "swarm" entry)
   "allies": [ <sheet> or {"ref": "<registered name>"} ],   // AT MOST 4 besides {{user}}   // who REALLY fights beside the player right now (party mode). Read the recent story: only characters present in the scene and on the player's side. Registered characters → {"ref"}. Nobody there → []
   "goal": "stealth: what the player must reach or do",
@@ -349,7 +341,6 @@ Read the latest scene and decide who is actually fighting right now. Answer with
   "initiative": "player|enemy|normal",
   "outmatched": false, "outmatchedWhy": "",
   "terrain": [{"desc": "short description", "side": "all|ally|enemy", "stages": {"acc": -1}}],
-  "field": ${FIELD_SCHEMA},
   "enemies": [ <codexRef> | <mookSheet> | <majorRef> ],   // AT MOST 8
   "allies": [ <codexRef> | <mookSheet> | <majorRef> ],    // AT MOST 4 besides {{user}}
   "goal": "stealth only",
@@ -400,8 +391,8 @@ Offer exactly THREE different roads: one that deepens what they do most, one tha
 Every <awakening>: "name" (short), "desc" (한국어 한 문장), "why" (한국어: which deed it grew from), "type" and its fields:
 - "type": "kw", "kw": "<one of their keywords>", "set": {"on": "skill|hit|crit|hurt|guard|dodge|variety", "max": 2-8, "at": "full|spend", "burst": "damage|heal|sp|shield|vulnerable|haste|slow", "amount": 2-14, "decay": 0-2}   // only the knobs that change, for this character alone
 - "type": "skill", "skill": "<exact name>", "change": {"effect": "power|burst|heal|sp|shield|haste" (only on a skill that spends a keyword), "power": -30..15, "drain": 0-0.25, "priority": 1, "status": {"id": "", "chance": 5-40}, "cost": -8..12, "cooldown": -1..2, "recoil": 0-0.3, "hpCost": 0-15}   // gains and prices together
-- "type": "trait", "when": "lowHp|highHp|tide|spot|afterField|variety|opening|foeStatus|foeKw|selfKw|always", "kw": "", "n": 2, "gain": {"dmg": 1-25, "ward": 1-20}, "cost": {"take": 0-15, "give": 0-15}
-- "type": "trait", "on": "kill|hurt|fielduse|spend", "gain": {"heal": 1-6, "sp": 1-10, "kw": "<keyword>"}, "cost": {…}
+- "type": "trait", "when": "lowHp|highHp|variety|opening|foeStatus|foeKw|selfKw|always", "kw": "", "n": 2, "gain": {"dmg": 1-25, "ward": 1-20}, "cost": {"take": 0-15, "give": 0-15}
+- "type": "trait", "on": "kill|hurt|spend", "gain": {"heal": 1-6, "sp": 1-10, "kw": "<keyword>"}, "cost": {…}
 - "type": "learn", "line": "Name: 물리 70 <element> … (what it looks like)", "from": "<who they learned it from>"   // only if they have fewer than 8 skills
 - "type": "code", "idea": "2-3 precise sentences: trigger, effect, limit"   // at most ONE, for something none of the above can say; it is coded only if chosen`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
@@ -627,7 +618,7 @@ export function worldPrompt({ mode, player, party, profile, statusWindow, change
 }
 
 /* ====================== Panel-mode prompts ====================== */
-const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive', 'kwburst', 'kwspend', 'fielduse', 'blast', 'shift', 'react', 'spotlost']);
+const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive', 'kwburst', 'kwspend']);
 const GUIDE_AMOUNT = [
   { upTo: 3, text: 'Show every action in order: the move, the impact, and how everyone reacts.' },
   { upTo: 10, text: 'In each clash, show the one or two actions that decided it in full; keep the exchanges between to a line or two. Give every knockout at least a sentence.' },

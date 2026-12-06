@@ -3,10 +3,9 @@
 // When the active fighter faints the player chooses who comes out next (free action).
 // The opponent's moves are not shown in advance — just like Pokémon.
 import * as E from '../engine.js';
-import { defaultField, fieldStatus } from '../field.js';
 import { STATUS, inferItem, typeName, typeIn, typesFor } from '../catalog.js';
 import { norm, hashStr } from '../util.js';
-import { matchWord, aiLevelOf, fieldMenu, fieldWord } from './shared.js';
+import { matchWord, aiLevelOf } from './shared.js';
 import { vf, mapOf, skillCard, fxLine, skillItem } from '../pkui.js';
 import { josa } from '../narrate.js';
 
@@ -33,7 +32,6 @@ function tellOf(b, f, lang = 'ko') {
   let kind = 'poke';
   if (it.type === 'switch') kind = 'switch';
   else if (it.type === 'rest') kind = 'rest';
-  else if (it.type === 'field') kind = 'field';
   else if (it.type === 'defend' || sk?.kind === 'guard') kind = 'guard';
   else if (sk && ['buff', 'debuff', 'heal', 'cleanse'].includes(sk.kind)) kind = 'setup';
   else if (sk && me && (sk.power >= 90 || sk.once || E.estimate(b, f, me, sk) >= me.hp * 0.45)) kind = 'big';
@@ -43,7 +41,6 @@ function tellOf(b, f, lang = 'ko') {
     guard: ['몸을 사리며 틈을 본다.', 'They are playing it safe, guarding.'],
     switch: ['물러날 틈을 엿보는 것 같다.', 'They look ready to pull back and swap out.'],
     rest: ['숨을 고르려는 것 같다.', 'They look winded, about to catch their breath.'],
-    field: ['주변을 이용하려는 눈치다.', 'Their eyes dart to something around them.'],
     poke: ['가볍게 견제할 생각인 듯하다.', 'They look ready to probe with a quick attack.'],
   }[kind];
   return ko ? T[0] : T[1];
@@ -53,7 +50,7 @@ export default {
   id: 'duel', ko: '1:1 대결', icon: '',
 
   create({ spec, profile, party, enemies, seed, settings }) {
-    const b = E.createBattle({ party, enemies, profile, seed, field: settings.battlefield === false ? null : spec.field ?? defaultField(spec.place, profile.keywords), place: spec.place, flee: spec.flee, length: Number(settings.length) || 1, aiLevel: aiLevelOf(settings), costScale: settings.spCostScale ?? 1.3, title: spec.title, terrain: spec.terrain, initiative: spec.initiative, format: 'singles', dealMul: settings.dealMul ?? 1, takeMul: settings.takeMul ?? 1, customPassives: settings.customPassives !== false });
+    const b = E.createBattle({ party, enemies, profile, seed, place: spec.place, flee: spec.flee, length: Number(settings.length) || 1, aiLevel: aiLevelOf(settings), costScale: settings.spCostScale ?? 1.3, title: spec.title, terrain: spec.terrain, initiative: spec.initiative, format: 'singles', dealMul: settings.dealMul ?? 1, takeMul: settings.takeMul ?? 1, customPassives: settings.customPassives !== false });
     b.attackName = settings.attackName || '기본 공격';
     return b;
   },
@@ -85,8 +82,6 @@ export default {
       return { actor: me?.id ?? 'player', type: 'switch', target: to?.name ?? null };
     }
     if (!me) return null;
-    const thing = /^전장\s+(.+)$/.exec(what);
-    if (thing && fieldWord(thing[1], b)) return { actor: me.id, type: 'field', thing: fieldWord(thing[1], b), target };
     const w = matchWord(what, WORDS);
     if (w === 'switch' || /^교체\s+/.test(what)) return { actor: me.id, type: 'switch', target: target ?? what.replace(/^교체\s*/, '') };
     if (w) return { actor: me.id, type: w };
@@ -102,8 +97,6 @@ export default {
     const k = norm(text);
     const sk = me.skills.slice().sort((a, c) => c.name.length - a.name.length).find(s => k.includes(norm(s.name)));
     if (sk) return [{ actor: me.id, type: 'skill', skill: sk.name }];
-    const thing = (b.field?.things ?? []).find(t => !t.used && k.includes(norm(t.name)));
-    if (thing) return [{ actor: me.id, type: 'field', thing: thing.name }];
     const it = inventory.find(i => k.includes(norm(i.name)));
     if (it) return [{ actor: me.id, type: 'item', item: it.name }];
     const mate = b.fighters.find(f => f.side === 'ally' && f.bench && E.active(f) && k.includes(norm(f.name)));
@@ -124,7 +117,7 @@ ${me ? `Moves of ${me.name}: ${me.skills.map(k => `${k.name} [${k.kind}${k.power
 {"actor": "${me?.name ?? ''}", "type": "attack"}
 {"actor": "${me?.name ?? ''}", "type": "switch", "target": "<bench member>"}
 {"actor": "${me?.name ?? ''}", "type": "item", "item": "<inventory item>"}
-{"actor": "${me?.name ?? ''}", "type": "flee"}${b.field ? `\n{"actor": "${me?.name ?? ''}", "type": "field", "thing": "<one of: ${b.field.things.filter(t => !t.used).map(t => t.name).join(', ')}>"}` : ''}`;
+{"actor": "${me?.name ?? ''}", "type": "flee"}`;
   },
 
   mapAux(actions, b) {
@@ -133,7 +126,6 @@ ${me ? `Moves of ${me.name}: ${me.skills.map(k => `${k.name} [${k.kind}${k.power
     if (!a || !me) return [];
     const type = String(a.type ?? '').toLowerCase();
     if (type === 'skill') { const sk = E.findSkill(me, a.skill); return sk ? [{ actor: me.id, type: 'skill', skill: sk.name }] : []; }
-    if (type === 'field') return fieldWord(String(a.thing ?? ''), b) ? [{ actor: me.id, type, thing: fieldWord(String(a.thing ?? ''), b) }] : [];
     if (['attack', 'flee'].includes(type)) return [{ actor: me.id, type }];
     if (type === 'switch') return [{ actor: me.id, type: 'switch', target: String(a.target ?? '') }];
     if (type === 'item') return [{ actor: me.id, type: 'item', item: String(a.item ?? '') }];
@@ -144,7 +136,7 @@ ${me ? `Moves of ${me.name}: ${me.skills.map(k => `${k.name} [${k.kind}${k.power
     const ko = lang === 'ko';
     const line = (f, exact) => `${f.name}${f.tier ? ` [${f.tier}]` : ''}${typesFor(f, b.typeSystem).length ? ` (${typesFor(f, b.typeSystem).map(t => typeName(t, b.typeSystem)).join('/')})` : ''}: ${f.down ? (ko ? '기절' : 'FAINTED') : exact ? `${profile.hpLabel} ${f.hp}/${f.maxHp}, ${profile.spLabel} ${f.sp}/${f.maxSp}` : `${profile.hpLabel} ${Math.round(f.hp / f.maxHp * 100)}%`}${f.statuses?.length ? ` | ${f.statuses.map(s => (ko ? STATUS[s.id]?.ko : STATUS[s.id]?.en)).join(' ')}` : ''}${f.bench && !f.down ? (ko ? ' (대기)' : ' (bench)') : ''}`;
     return [ko ? '[1:1 대결]' : '[1-on-1 battle, singles rules]',
-      ...team(b, 'ally').map(f => `- ${line(f, true)}`), ...team(b, 'enemy').map(f => `- ${line(f, (f.intel ?? 1) >= 2)}`), fieldStatus(b, lang)].filter(Boolean).join('\n');
+      ...team(b, 'ally').map(f => `- ${line(f, true)}`), ...team(b, 'enemy').map(f => `- ${line(f, (f.intel ?? 1) >= 2)}`)].join('\n');
   },
 
   nextHint(b, lang = 'en') {
@@ -216,14 +208,12 @@ ${me ? `Moves of ${me.name}: ${me.skills.map(k => `${k.name} [${k.kind}${k.power
       { bar: true, label: '공격', act: 'm:basic', title: '노말 · 기본 공격 (무료)' },
       { bar: true, label: '방어', act: 'm:defend', title: '받는 피해 ½ · 기력 +5%' },
       { bar: true, label: '휴식', act: 'm:rest', title: `기력 +20% (${me.sp}/${me.maxSp})` },
-      ...(b.field ? [{ bar: true, label: '전장', page: 'field', title: '전장의 물건과 자리' }] : []),
       { bar: true, sep: true, label: '가방', page: 'bag', disabled: !items.length, title: '가방' },
       { bar: true, label: '교체', page: 'switch', disabled: !bench.length, title: '교체' },
       { bar: true, label: '도망', act: 'm:flee', disabled: !b.flee, title: '도망' },
     ];
     if (me?.charging) return [{ label: `${me.charging.skill} 발동`, sub: '충전 완료 · 이번 턴에 자동으로 나가요', cls: 'm-fight', act: 'm:release' }];
     if (page === 'main' || page === 'fight') return main();
-    if (page === 'field') return fieldMenu(b, me);
     if (page === 'bag') return [...items.map(i => { const sp = i.spec ?? inferItem(i.name); return { label: i.name, meta: `×${i.count}`, sub: sp ? ({ heal: 'HP 회복', sp: '기력 회복', full: '완전 회복', cure: '상태이상 회복', revive: '부활', damage: '공격', buff: '강화' }[sp.kind]) : '효과 불명', cls: 'plain', act: 'm:item', v: i.name }; }), { label: '돌아가기', cls: 'back', page: 'main' }];
     if (page === 'switch') return [...bench.map(mate), { label: '돌아가기', cls: 'back', page: 'main' }];
     return main();
@@ -235,7 +225,6 @@ ${me ? `Moves of ${me.name}: ${me.skills.map(k => `${k.name} [${k.kind}${k.power
     switch (act) {
       case 'm:skill': return { body: v, cmd: { actor: id, type: 'skill', skill: v } };
       case 'm:basic': return { body: '공격', cmd: { actor: id, type: 'attack' } };
-      case 'm:field': return { body: `전장 ${v}`, cmd: { actor: id, type: 'field', thing: v } };
       case 'm:defend': return { body: '방어', cmd: { actor: id, type: 'defend' } };
       case 'm:release': return { body: '충전기 발동', cmd: { actor: id, type: 'release', skill: me?.charging?.skill } };
       case 'm:rest': return { body: '휴식', cmd: { actor: id, type: 'rest' } };
