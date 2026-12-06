@@ -47,6 +47,7 @@ export function eventLine(e, { lang = 'ko', showRolls = true, hp = true } = {}) 
     case 'combo': return ko ? `  ✦ 연계 발동! ${e.target} 상대로 위력 ×${e.mul}` : `  COMBO: the condition is met against ${e.target}, power ×${e.mul}.`;
     case 'consume': return ko ? `  · ${e.who}의 ${stName(e.status, 'ko')}이(가) 터지며 사라짐` : `  ${e.who}'s ${stName(e.status, 'en')} is consumed by the blow.`;
     case 'awaken': return ko ? `  ✦ ${e.who}의 각성 「${e.name}」` : `  ${e.who}'s awakened "${e.name}" answers.`;
+    case 'counter': return ko ? `  · ${e.who}: 지난번 「${e.skill}」에 대비해 왔다 (그 기술${e.element ? `·${e.element} 속성` : ''} 피해 -${e.ward}%)` : `  ${e.who} came prepared for "${e.skill}" this time (${e.ward}% less damage from it${e.element ? ` and from ${e.element}` : ''}).`;
     case 'kw': return e.fade ? '' : ko ? `  · ${e.who} 「${e.name}」 ${e.delta > 0 ? '+' : ''}${e.delta} (${e.now}/${e.max})` : `  ${e.name} on ${e.who}: ${e.now}/${e.max}.`;
     case 'kwburst': return ko ? `  ✦ ${e.who}의 「${e.name}」 ${e.n}개가 터짐!` : `  KEYWORD: ${e.n} stack(s) of "${e.name}" on ${e.who} go off at once (built by ${e.src}).`;
     case 'kwspend': return ko ? `  ✦ ${e.who} 「${e.name}」 ${e.n}개 소비 → ${KW_EFFECT[e.effect] ?? ''}${e.steal ? ' (상대가 쌓은 것을 되받음)' : ''}` : `  KEYWORD: ${e.who} spends ${e.n} "${e.name}" (${e.effect})${e.steal ? ' — turning what the foe had put on them to their own use' : ''}.`;
@@ -247,6 +248,7 @@ export function pkLines(events, { showRolls = true } = {}) {
       case 'hpcost': L(`${j(e.who, '은', '는')} 몸을 깎아 힘을 끌어냈다!`); break;
       case 'combo': L('연계가 터졌다!'); break;
       case 'awaken': L(`${e.who}의 「${e.name}」`); break;
+      case 'counter': L(`${j(e.who, '은', '는')} 지난번의 ${j(e.skill, '을', '를')} 잊지 않았다.`, `대비해 왔다! (그 기술 피해 -${e.ward}%)`); break;
       case 'kw': if (!e.fade && e.delta > 0) L(`${e.who}에게 ${j(e.name, '이', '가')} ${e.delta > 1 ? `${e.delta}개 ` : ''}쌓였다. (${e.now}/${e.max})`); break;
       case 'kwburst': L(`${e.who}의 ${j(e.name, '이', '가')} 터졌다!`); break;
       case 'kwspend': if (e.effect !== 'burst') L(e.steal ? `${j(e.who, '은', '는')} 상대가 쌓은 ${j(e.name, '을', '를')} 되받아 썼다!` : `${j(e.who, '은', '는')} ${e.name} ${e.n}개를 거둬들였다!`); break;

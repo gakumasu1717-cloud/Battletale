@@ -271,6 +271,7 @@ A confrontation is starting in the latest scene. Answer with ONE JSON object:
   "mode": "${modes.join('|')}",
   "variant": "sneak|chase",            // stealth only
   "why": "one line: why this mode",
+  "stakes": "what is won or lost here, one short line in the story's language (empty for a scuffle)",
   "title": "short name", "place": "where", "flee": true,
   "initiative": "player|enemy|normal",
   "outmatched": false,                 // true only with a canon reason the foe outclasses {{user}} (see rules)
@@ -337,6 +338,7 @@ Read the latest scene and decide who is actually fighting right now. Answer with
   "mode": "${modes.join('|')}",
   "variant": "sneak|chase",
   "why": "one line: why this mode",
+  "stakes": "what is won or lost here, one short line in the story's language (empty for a scuffle)",
   "title": "short name", "place": "where", "flee": true,
   "initiative": "player|enemy|normal",
   "outmatched": false, "outmatchedWhy": "",
@@ -583,7 +585,7 @@ const FIGHT_DISCIPLINE = mode => [
   '- Only harmless scuffles may be narrated briefly. A result from the engine is final.',
 ];
 
-export function worldPrompt({ mode, player, party, profile, statusWindow, changes, lastResult, registered = [], inventory = [], fightGuard = true, brief = '', battleGrowth = false }) {
+export function worldPrompt({ mode, player, party, profile, statusWindow, changes, lastResult, registered = [], inventory = [], fightGuard = true, brief = '', battleGrowth = false, rivals = [], minorInStory = false }) {
   const out = ['<battle_engine>'];
   if (mode === 'main') {
     out.push('[Fights in this story are resolved by an external turn-based dice engine.]',
@@ -598,6 +600,7 @@ export function worldPrompt({ mode, player, party, profile, statusWindow, change
   } else if (mode === 'manual' && fightGuard) {
     out.push('[Fights in this story are resolved by an external turn-based dice engine that {{user}} starts by hand.]');
   }
+  if (minorInStory && (mode === 'main' || mode === 'hybrid')) out.push('Save the engine for confrontations that matter: a named opponent, or something real at stake. Settle trivial scuffles (a drunk, a pickpocket, a few weak thugs {{user}} clearly outclasses) in the story itself, without the block.');
   if (fightGuard) out.push('', ...FIGHT_DISCIPLINE(mode));
   if (brief) out.push('', '[World combat notes — keep consistent]', String(brief).trim().slice(0, 700));
   if (player) {
@@ -612,13 +615,14 @@ export function worldPrompt({ mode, player, party, profile, statusWindow, change
       'npc: Name | stat AGI +5 | learn Skill: magic 70 <type> | tier B', '</bt-change>');
   }
   if (registered.length) out.push('', `[Registered characters (stats kept by the engine): ${registered.join(', ')}]`);
+  if (rivals.length) out.push('', '[Past fights with registered characters — they remember them; let it show when they meet {{user}} again]', ...rivals);
   if (lastResult) out.push('', `[Last battle: ${lastResult}]`);
   out.push('</battle_engine>');
   return out.length > 2 ? out.join('\n') : '';
 }
 
 /* ====================== Panel-mode prompts ====================== */
-const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive', 'kwburst', 'kwspend']);
+const KEY_EVENTS = new Set(['down', 'parry', 'break', 'charge', 'finisher', 'broken', 'rout', 'yield', 'flee', 'takedown', 'detected', 'transition', 'improv', 'revive', 'enrage', 'lost', 'surprised', 'end', 'scan', 'swap', 'combo', 'protected', 'endure', 'switch', 'passive', 'kwburst', 'kwspend', 'counter']);
 const GUIDE_AMOUNT = [
   { upTo: 3, text: 'Show every action in order: the move, the impact, and how everyone reacts.' },
   { upTo: 10, text: 'In each clash, show the one or two actions that decided it in full; keep the exchanges between to a line or two. Give every knockout at least a sentence.' },
@@ -682,6 +686,7 @@ export function summaryPrompt(b, profile, opts = {}) {
     '<battle_engine>',
     `[{{user}} just played out this ${kind} in the game screen. Everything below is the final, authoritative result.]`,
     `${b.title ? `"${b.title}"` : 'Encounter'}${b.place ? ` at ${b.place}` : ''} — ${turns} turns — Outcome: ${outcome}`,
+    b.stakes ? `At stake: ${b.stakes} — let the outcome settle this in the story.` : '',
     ...body,
     '',
     '[Final state]',

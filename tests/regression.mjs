@@ -1961,6 +1961,55 @@ const won = (s, id = 'b1', marks = { comeback: 1 }) => GR.bookBattle(s, s.profil
   assert.equal(e.sheet.skills.find(k => k.name === '흑염참')?.customFx?.name, '불씨');
 });
 
+/* 91 */ await test('전적: 도감 캐릭터와의 싸움이 기록되고, 진 상대는 그 기술에 대비해 오며, 다시 하기를 누르면 기록도 사라진다', async () => {
+  const RV = await import(here + 'rivals.js');
+  const clone = x => structuredClone(x);
+  const P = await import(here + 'prompts.js');
+  const s = G.stateOf({}); s.profile = PROFILE; s.player = hero();
+  const rival = { ...C.normalizeSheet({ name: '모르간', tier: 'C', hp: 600, stats: { STR: 40, END: 40, AGI: 1 }, skills: ['가만히: 강화'] }, PROFILE, { side: 'enemy' }), codexId: 'c1' };
+  const fight = () => {
+    G.beginBattle(s, { mode: 'party', enemies: [clone(rival)], alliesDecided: true, stakes: '마을 우물의 주인' }, { settings: SET });
+    const b = s.battle; const foe = b.st.fighters.find(f => f.side === 'enemy'); foe.hp = 1;
+    let g = 0;
+    while (b.status === 'active' && g++ < 6) { const r = E.resolveTurn(b.st, [{ actor: 'player', type: 'skill', skill: '섬광 베기', target: foe.id }]); b.st = r.battle; b.status = r.battle.status; b.turn = r.battle.turn; b.history.push({ key: `k${g}`, turn: g, events: r.events }); }
+    assert.equal(b.status, 'win');
+    G.finishBattle(s, SET);
+    return b;
+  };
+  assert.equal(RV.counterFor(s, 'c1'), null, 'nothing to answer before they lose');
+  const b1 = fight();
+  assert.equal(b1.stakes, '마을 우물의 주인');
+  const rec = RV.recordOf(s, 'c1');
+  assert.equal(rec.win, 1); assert.equal(rec.last.top.skill, '섬광 베기'); assert.ok(rec.last.fell);
+  assert.equal(s.deeds.at(-1).stakes, '마을 우물의 주인');
+  const c = RV.counterFor(s, 'c1');
+  assert.deepEqual([c.skill, c.ward], ['섬광 베기', 10]);
+  // The rematch: they arrive prepared, the move hits for less, everything else hits as before.
+  G.beginBattle(s, { mode: 'party', enemies: [clone(rival)], alliesDecided: true }, { settings: SET });
+  const st = s.battle.st, me = st.fighters.find(f => f.isPlayer), foe = st.fighters.find(f => f.side === 'enemy');
+  assert.equal(foe.counter.ward, 10);
+  const plain = { ...foe, counter: null };
+  const slash = me.skills.find(k => k.name === '섬광 베기');
+  assert.ok(Math.abs(E.rawDamage(st, me, foe, slash) / E.rawDamage(st, me, plain, slash) - 0.9) < 0.001);
+  assert.equal(E.rawDamage(st, me, foe, E.basicAttack(me)), E.rawDamage(st, me, plain, E.basicAttack(me)));
+  const r = E.resolveTurn(st, [{ actor: 'player', type: 'defend' }]);
+  assert.ok(r.events.some(e => e.t === 'counter' && e.who === '모르간' && e.ward === 10), 'announced at the start');
+  s.battle.status = 'stopped'; s.battle = null;
+  // A second loss sharpens it, within bounds; the story model hears about it.
+  fight();
+  assert.equal(RV.counterFor(s, 'c1').ward, 16);
+  const lines = RV.rivalLines(s, [{ id: 'c1', name: '모르간' }]);
+  assert.match(lines[0], /2 win\(s\).*섬광 베기.*prepared/);
+  assert.match(P.worldPrompt({ mode: 'hybrid', profile: PROFILE, rivals: lines, minorInStory: true }), /Past fights[\s\S]*모르간[\s\S]*/);
+  assert.match(P.worldPrompt({ mode: 'hybrid', profile: PROFILE, minorInStory: true }), /trivial scuffles/);
+  // Retry takes the record away with the deeds; turning the setting off brings no counter.
+  assert.ok(G.retryBattle(s, SET));
+  assert.equal(RV.recordOf(s, 'c1').win, 1);
+  s.battle = null;
+  G.beginBattle(s, { mode: 'party', enemies: [clone(rival)], alliesDecided: true }, { settings: { ...SET, rivals: false } });
+  assert.equal(s.battle.st.fighters.find(f => f.side === 'enemy').counter, undefined);
+});
+
 for (const [mark, name, err] of results) console.log(`${mark} ${name}${err ? `\n    ${err}` : ''}`);
 const failed = results.filter(r => r[0] === '✖').length;
 console.log(failed ? `\n${failed}개 실패` : `\n전부 통과 (${results.length}개)`);

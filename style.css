@@ -1684,3 +1684,12 @@
 #bt-panel .stg-call i { font-style: normal; color: var(--cc); font-size: 12px; }
 #bt-panel .stg-call .sc-to { overflow: hidden; text-overflow: ellipsis; }
 @keyframes sc-in { from { opacity: 0; transform: translate(-50%, -6px) scaleX(.9); } to { opacity: 1; transform: translate(-50%, 0) scaleX(1); } }
+
+/* ===================== v0.30 rivals and stakes ===================== */
+#bt-panel .rv-stakes { margin: 4px 0; padding: 4px 8px; border-left: 3px solid #e0b24a; background: #e0b24a14; font-size: 12px; line-height: 1.5; }
+#bt-panel .rv-stakes small { display: inline-block; margin-right: 6px; color: #e0b24a; font-weight: 700; }
+#bt-panel .rv-rec { padding: 0 5px; border-radius: 4px; background: #ffffff14; color: #d8dbe4; font-size: 10.5px; }
+#bt-panel .rv-ctr { margin-top: 2px; font-size: 11px; color: #ff9aa6; }
+#bt-panel .rv-row { padding: 3px 0; font-size: 12px; }
+#bt-panel .rv-r { display: inline-block; min-width: 26px; text-align: center; border-radius: 4px; font-size: 11px; background: #ffffff18; }
+#bt-panel .rv-r.win { background: #2f6b46; color: #d8ffe4; } #bt-panel .rv-r.lose { background: #6b2f36; color: #ffdce1; }

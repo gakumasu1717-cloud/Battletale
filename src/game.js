@@ -8,6 +8,7 @@ import { MODES, modeOf } from './modes/index.js';
 import { normalizeCustomPassive, testPassive } from './passive.js';
 import { normalizeKeywords, DEFAULT_KEYWORDS, fitKeywords, kwText, deedsOf } from './keywords.js';
 import { tuneKeyword } from './kwsim.js';
+import { foeNotes, counterFor, recordOf, rivalLines } from './rivals.js';
 import { growthOf, bookBattle, battleXp, canAwaken, cleanOffers, applyAwakening, awakeningText, insightNeed, normalizeAwakening } from './growth.js';
 import { quickBlocks } from './modes/shared.js';
 import { hashStr, clone, norm, num, clamp, uid } from './util.js';
@@ -675,7 +676,7 @@ export async function forgeSpec(s, deps, { hint = '' } = {}) {
       ...(deps.codex?.list() ?? []).slice(0, 50).map(e => {
         const sh = rosterSheet(s, e);
         const als = aliasesOf(e);
-        return `- ${e.name}${als.length ? ` (${als.slice(0, 2).join(', ')})` : ''}${sh.tier ? ` [${sh.tier}]` : ''}${travelling.has(e.id) ? ' · travelling with {{user}}' : ''}${sh.hp <= 0 ? ' · knocked out' : ''}`;
+        return `- ${e.name}${als.length ? ` (${als.slice(0, 2).join(', ')})` : ''}${sh.tier ? ` [${sh.tier}]` : ''}${travelling.has(e.id) ? ' · travelling with {{user}}' : ''}${sh.hp <= 0 ? ' · knocked out' : ''}${(r => r.met ? ` · vs {{user}}: ${r.win}W ${r.lose}L` : '')(recordOf(s, e.id))}`;
       }),
       ...s.companions.filter(c => !c.codexId).map(c => `- ${c.name}${c.tier ? ` [${c.tier}]` : ''} · travelling with {{user}}`),
     ].join('\n');
@@ -844,7 +845,7 @@ function buildState(s, spec, mode, { seed, settings }) {
   const enemies = spec.enemies.slice(0, LIMITS.enemies).map((e, i) => {
     const sh = normalizeSheet(e, profile, { side: 'enemy', seed: `${seed}:e${i}` });
     if (!e.codexId) auditSheet(sh, profile, { clampStats: true, bonusTier: (sh.threat === 'boss' ? 1 : 0) + (settings.difficulty === 'nightmare' ? 1 : 0) });
-    else sh.codexId = e.codexId;
+    else { sh.codexId = e.codexId; const c = settings.rivals !== false && counterFor(s, e.codexId); if (c) sh.counter = c; }
     return sh;
   });
   // Allies: whoever the encounter builder put in the scene. If it never decided (no aux model, old block),
@@ -938,7 +939,7 @@ export function beginBattle(s, spec0, { originIndex = -1, originHash = '', setti
     id: `e${uid()}`, mode, st, seed, spec: clone(spec), spec0: clone(spec0), status: st.status,
     // Everything a retry needs to put back: the party and bag exactly as they were before the fight.
     pre: clone({ player: s.player, companions: s.companions, inventory: s.inventory, roster: s.roster, growth: s.growth ?? null }), turn: st.turn, title: spec.title || '', place: spec.place || '',
-    history: [], originIndex, originHash, loot: spec.loot ?? [], opening, why: spec.why ?? '', threat: M.threat(st),
+    history: [], originIndex, originHash, loot: spec.loot ?? [], opening, why: spec.why ?? '', stakes: String(spec.stakes ?? '').slice(0, 120), threat: M.threat(st),
   };
   s.battle = b;
   s.idle = {};
@@ -1144,7 +1145,7 @@ function applyTurn(s, meta, settings, { replay = false } = {}) {
 }
 
 function stripRuntime(f) {
-  const { kw, lastSkill, fieldTurn, derived, stages, cds, guard, down, out, taunter, enraged, charging, staggered, revealed, defense, persistent, noSp, ...rest } = f;
+  const { kw, lastSkill, fieldTurn, counter, derived, stages, cds, guard, down, out, taunter, enraged, charging, staggered, revealed, defense, persistent, noSp, ...rest } = f;
   // Battle-time cost scaling never leaks back into the sheet.
   if (Array.isArray(rest.skills)) rest.skills = rest.skills.map(({ baseCost, ...k }) => ({ ...k, cost: baseCost ?? k.cost }));
   return rest;
@@ -1179,7 +1180,7 @@ export function finishBattle(s, settings = {}) {
   if (b.status !== 'stopped' && b.mode !== 'stealth' && s.player) {
     const fighters = b.st.fighters ?? b.st.b?.fighters ?? [];
     const name = fighters.find(f => f.isPlayer)?.name ?? s.player.name;
-    s.deeds = [...(s.deeds ?? []).filter(d => d.id !== b.id), { id: b.id, at: Date.now(), vs: enemies, result: b.status, ...deedsOf({ history: b.history, status: b.status, name, fighters, ratio: b.threat?.ratio ?? 1 }) }].slice(-60);
+    s.deeds = [...(s.deeds ?? []).filter(d => d.id !== b.id), { id: b.id, at: Date.now(), vs: enemies, result: b.status, ...(b.stakes ? { stakes: b.stakes } : {}), foes: foeNotes({ history: b.history, fighters, name }), ...deedsOf({ history: b.history, status: b.status, name, fighters, ratio: b.threat?.ratio ?? 1 }) }].slice(-60);
     if (settings.battleGrowth !== false) {
       const foes = fighters.filter(f => f.side === 'enemy');
       const xp = battleXp({ enemies: foes, ratio: b.threat?.ratio ?? 1, status: b.status });
@@ -1414,7 +1415,7 @@ export function promptFor(s, { lastUser, settings, deps = null }) {
     return b.history.length ? idlePrompt(b, profile, opts) : startPrompt(b, profile, opts);
   }
   const registered = (deps?.codex?.list() ?? []).map(e => e.name).slice(0, 15);
-  return worldPrompt({ battleGrowth: settings.battleGrowth !== false && !!s.growth, mode: settings.startMode, player: s.player, party: s.companions, profile, statusWindow: opts.statusWindow, changes: settings.trackChanges, lastResult: s.lastResult, registered, inventory: s.inventory ?? [], fightGuard: settings.fightGuard !== false, brief: s.brief?.parts?.storyteller ?? '' });
+  return worldPrompt({ battleGrowth: settings.battleGrowth !== false && !!s.growth, mode: settings.startMode, player: s.player, party: s.companions, profile, statusWindow: opts.statusWindow, changes: settings.trackChanges, lastResult: s.lastResult, registered, inventory: s.inventory ?? [], fightGuard: settings.fightGuard !== false, brief: s.brief?.parts?.storyteller ?? '', rivals: settings.rivals !== false ? rivalLines(s, deps?.codex?.list() ?? []) : [], minorInStory: settings.minorInStory !== false });
 }
 
 export function claimLoot(s, b) {

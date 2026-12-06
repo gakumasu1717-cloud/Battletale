@@ -84,7 +84,7 @@ function fromJson(j) {
   if (j.variant) spec.variant = String(j.variant);
   if (j.initiative) spec.initiative = ['player', 'enemy'].includes(j.initiative) ? j.initiative : 'normal';
   if (Array.isArray(j.terrain)) spec.terrain = j.terrain.filter(Boolean).map(t => (typeof t === 'string' ? { desc: t } : t));
-  for (const k of ['goal', 'style', 'why', 'distance', 'alert', 'stones', 'outmatchedWhy']) if (j[k] != null) spec[k] = j[k];
+  for (const k of ['goal', 'style', 'why', 'stakes', 'distance', 'alert', 'stones', 'outmatchedWhy']) if (j[k] != null) spec[k] = j[k];
   if (j.outmatched === true || /^(true|yes)$/i.test(String(j.outmatched ?? ''))) spec.outmatched = true;
   // Same caps as game.js LIMITS (party: {{user}} + 4 allies, 8 enemies); what was cut is kept for the preview note.
   const allE = listOf(Array.isArray(j) ? j : j.enemies), allA = listOf(j.allies);

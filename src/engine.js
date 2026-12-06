@@ -104,6 +104,13 @@ export function createBattle({ party = [], allies = [], enemies = [], profile, s
   };
   for (const t of (terrain ?? []).slice(0, 4)) applyTerrain(b, t);
   b.startEvents = [];
+  // A registered character beaten before comes back ready for what beat them (src/rivals.js).
+  for (const f of b.fighters) {
+    if (!f.counter || f.side !== 'enemy') { delete f.counter; continue; }
+    f.counter = { skill: String(f.counter.skill ?? '').slice(0, 40), element: ['none', 'physical', 'magic', 'normal'].includes(String(f.counter.element ?? '').toLowerCase()) ? '' : String(f.counter.element ?? '').slice(0, 16), ward: clamp(Math.round(num(f.counter.ward, 0)), 0, 25) };
+    if (!f.counter.skill || !f.counter.ward) { delete f.counter; continue; }
+    b.startEvents.push({ t: 'counter', who: f.name, skill: f.counter.skill, element: f.counter.element, ward: f.counter.ward });
+  }
   for (const f of b.fighters.filter(onField)) entryTrait(b, f, b.startEvents);
   planIntents(b);
   return b;
@@ -558,6 +565,7 @@ export function rawDamage(b, a, t, skill, { rand = 0.925, crit = false, aoe = fa
   if (a.statuses.some(s => s.id === 'fear')) dmg *= STATUS.fear.dmgOut;
   if (bonusMet(a, t, skill)) dmg *= skill.bonusIf.mul;
   if (a.awakenings?.length || t.awakenings?.length) dmg *= traitMul(b, a, t, skill);
+  if (t.counter && a.side !== t.side && (skill.name === t.counter.skill || (t.counter.element && skill.element && norm(elementId(skill.element)) === norm(elementId(t.counter.element))))) dmg *= 1 - t.counter.ward / 100;
   if (b.keywords?.length) {
     dmg *= kwPowerMul(b, a, t, skill);
     let kwMul = 0;

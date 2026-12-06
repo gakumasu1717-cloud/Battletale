@@ -6,6 +6,7 @@ import { typeHex, scene, stageScene, menuGrid, barRow, animateBars, SHAPE_KO, in
 import { findFighter } from './engine.js';
 import { growthOf, xpNeed, insightNeed, raisable, canAwaken, awakeningText, MAX_AWAKENINGS } from './growth.js';
 import { kwText, kwRule, kitSummary, deedTotals, DEED_KO } from './keywords.js';
+import { recordOf, recordText, counterFor, counterText } from './rivals.js';
 import { THREAT_LABEL } from './engine.js';
 import { msgKey, profileOf, MODES, modeOf, allowedModes, LIMITS } from './game.js';
 import { keyMoments } from './prompts.js';
@@ -258,6 +259,8 @@ const SETTINGS = [
     { key: 'spCostScale', type: 'select', label: '기력 소모 배율', options: [['1', '×1.0 (가볍게)'], ['1.3', '×1.3 (기본)'], ['1.6', '×1.6 (빡빡하게)'], ['2', '×2.0 (매 턴 신중하게)']], hint: '기술 비용에 곱해져요. 잡몹은 기력 없이 싸우고, 엘리트·보스·도감 캐릭터만 기력을 써요.' },
     { key: 'showThreat', type: 'check', label: '위협도 표시' },
     { key: 'length', type: 'select', label: '전투 길이', options: [['1', '지금처럼'], ['0.7', '조금 길게'], ['0.5', '길게'], ['0.35', '아주 길게']], hint: '피해 크기를 줄여 턴 수를 늘려요. 길수록 키워드가 중요해져요. 다음 전투부터 적용돼요.' },
+    { key: 'rivals', type: 'check', label: '도감 캐릭터와의 전적 기억', hint: '이긴 상대는 다음 전투에 그 기술에 대비해 와요(그 기술 피해 -10~22%). 전적은 이야기 모델에도 알려 줘요.' },
+    { key: 'minorInStory', type: 'check', label: '작은 싸움은 이야기로 처리', hint: '취객·소매치기·한참 약한 잡몹은 전투를 열지 않고 이야기 안에서 끝내요. 이름 있는 상대나 걸린 게 있는 싸움만 엔진으로 가요.' },
     { key: 'battleGrowth', type: 'check', label: '전투 성장 (경험치·각성)', hint: '큰 전투 뒤 경험치와 깨달음을 얻어요. 수치는 지금 등급의 상한까지만 오르고, 등급은 스토리가 정해요.' },
     { key: 'autoKeywords', type: 'check', label: '기초 설정 때 세계관 공용 키워드도 만들기', hint: '세계관과 인물을 훑어 전투 키워드 4~5개를 만들고 모의전으로 확인해요. 보조모델을 1~2번 더 불러요.' },
     { key: 'autoKit', type: 'check', label: '캐릭터를 만들 때 고유 부가효과·기술 효과도 같이 코딩', hint: '시트를 만든 뒤 보조모델을 한 번 더 불러 고유 부가효과 1개와 대표 기술 효과 최대 2개를 시트에 맞춰 코딩해요. 도감에 새로 들어오는 캐릭터(직접 만들기, 인물 한꺼번에 찾기, 전투 중 새로 등장한 주요 인물) 모두에 적용돼요.' },
@@ -625,14 +628,16 @@ function previewCard(s, pv, busy) {
   const enemies = spec.enemies ?? [];
   const allies = spec.allies ?? [];
   const srcTag = x => x._src === 'major' ? '<span class="cx-badge">신규 도감</span>' : x._src === 'codex' ? '<small>[도감]</small>' : '<small>[잡병]</small>';
+  const rival = x => { if (!x.codexId || api.settings().rivals === false) return ''; const r = recordOf(s, x.codexId), c = counterFor(s, x.codexId); return `${r.met ? ` <small class="rv-rec">${h(recordText(r))}</small>` : ''}${c ? `<div class="rv-ctr">${h(counterText(c))}</div>` : ''}`; };
   const codexOpts = api.codex().filter(e => !allies.some(a => a.codexId === e.id || norm(a.name) === norm(e.name)) && !enemies.some(a => a.codexId === e.id || norm(a.name) === norm(e.name)));
   return `<div class="bt-section">
     <div class="bt-sub">출전 구성 확인 ${spec.title ? `· ${h(spec.title)}` : ''}</div>
     ${spec.place ? `<div class="bt-note">${h(spec.place)}${spec.why ? ` — ${h(spec.why)}` : ''}</div>` : (spec.why ? `<div class="bt-note">${h(spec.why)}</div>` : '')}
+    ${spec.stakes ? `<div class="rv-stakes"><small>걸린 것</small>${h(spec.stakes)}</div>` : ''}
     <div class="bt-row" style="margin:6px 0"><label>형식 <select class="text_pole" data-act="preview-mode">${allowedModes(api.settings()).map(m => `<option value="${m}" ${pv.mode === m ? 'selected' : ''}>${MODES[m].ko}</option>`).join('')}</select></label></div>
     ${spec.trimmed ? `<div class="bt-note bt-warn">상한을 넘어서 적 ${spec.trimmed.enemies}명${spec.trimmed.allies ? `, 아군 ${spec.trimmed.allies}명` : ''}을 뺐어요.</div>` : ''}
     <div class="bt-sub" style="margin-top:8px">적 (${enemies.length}/${LIMITS.enemies})</div>
-    ${enemies.length ? enemies.map((e, i) => `<div class="bt-skillrow"><span><b>${h(e.name)}</b> ${e.tier ? `<small>[${h(e.tier)}]</small> ` : ''}${srcTag(e)}</span><span class="bt-row"><button class="menu_button" data-act="pv-row" data-side="enemies" data-v="${i}" title="전열/후열 전환">${e.row === 'back' ? '후열' : '전열'}</button><button class="menu_button" data-act="pv-del" data-side="enemies" data-v="${i}" title="제외">✕</button></span></div>`).join('') : '<div class="bt-note">적이 없어요. 다시 판별하거나 취소해 주세요.</div>'}
+    ${enemies.length ? enemies.map((e, i) => `<div class="bt-skillrow"><span><b>${h(e.name)}</b> ${e.tier ? `<small>[${h(e.tier)}]</small> ` : ''}${srcTag(e)}${rival(e)}</span><span class="bt-row"><button class="menu_button" data-act="pv-row" data-side="enemies" data-v="${i}" title="전열/후열 전환">${e.row === 'back' ? '후열' : '전열'}</button><button class="menu_button" data-act="pv-del" data-side="enemies" data-v="${i}" title="제외">✕</button></span></div>`).join('') : '<div class="bt-note">적이 없어요. 다시 판별하거나 취소해 주세요.</div>'}
     <div class="bt-sub" style="margin-top:8px">아군 (${1 + allies.length}/${1 + LIMITS.allies}, 나 포함)</div>
     <div class="bt-skillrow"><span><b>${h(s.player?.name ?? '나')}</b> <small>[${h(s.player?.tier ?? '?')}] · 플레이어</small></span></div>
     ${allies.map((a, i) => `<div class="bt-skillrow"><span><b>${h(a.name)}</b> ${a.tier ? `<small>[${h(a.tier)}]</small> ` : ''}${srcTag(a)}</span><span class="bt-row"><button class="menu_button" data-act="pv-row" data-side="allies" data-v="${i}">${a.row === 'back' ? '후열' : '전열'}</button><button class="menu_button" data-act="pv-del" data-side="allies" data-v="${i}" title="제외">✕</button></span></div>`).join('')}
@@ -726,7 +731,7 @@ function battleTab(s) {
   const modeSel = !b.history.length ? `<select data-act="switch-mode" class="pk-mode">${allowedModes(api.settings()).map(m => `<option value="${m}" ${m === b.mode ? 'selected' : ''}>${MODES[m].ko}</option>`).join('')}</select>` : '';
   const head = `<div class="pk-head"><span class="pk-title">${h(b.title || M.ko)}</span><span class="pk-turn">${b.st.turn}턴</span>
     ${threat ? `<span class="bt-chip threat-${b.threat.level}">${threat}</span>` : ''}${b.spec?.difficulty && b.spec.difficulty !== 'normal' ? `<span class="bt-chip diff-${b.spec.difficulty}">${{ easy: '쉬움', hard: '어려움', nightmare: '악몽' }[b.spec.difficulty]}</span>` : ''}<button class="pk-more" data-act="view-toggle" title="${stageOn() ? '표로 보기 (숫자 위주)' : '무대로 보기 (일러·카메라)'}">${stageOn() ? '표' : '무대'}</button><button class="pk-more" data-act="stop" title="중단">중단</button></div>
-    ${terrChip || modeSel ? `<div class="pk-head2">${terrChip}${modeSel}</div>` : ''}`;
+    ${terrChip || modeSel ? `<div class="pk-head2">${terrChip}${modeSel}</div>` : ''}${b.stakes ? `<div class="rv-stakes"><small>걸린 것</small>${h(b.stakes)}</div>` : ''}`;
   const stepLines = stepping ? ui.steps[ui.stepPos].lines : [];
   const lp = ui.linePos ?? 0;
   const morePages = stepping && lp + PAGE < stepLines.length;
@@ -941,11 +946,18 @@ function resultScreen(s, b) {
   const gn = b.gained;
   const marks = s.deeds?.find(d => d.id === b.id)?.marks ?? {};
   const gainBox = gn && (gn.xp || gn.insight) ? `<div class="bt-section"><div class="bt-sub">성장</div><div class="bt-note">${gn.xpToInsight ? '이 등급의 상한이라 경험치가 깨달음으로 바뀌었어요' : `경험치 +${gn.xp}${gn.levels ? ` · <b>레벨 ${gn.levels} 상승</b>` : ''}`}${gn.insight ? ` · 깨달음 +${gn.insight}` : ''}</div>${Object.keys(marks).length ? `<div class="pc-chips">${Object.entries(marks).filter(([k]) => DEED_KO[k]).map(([k, n]) => `<span class="pc-chip">${h(DEED_KO[k])}${n > 1 ? ` ${n}` : ''}</span>`).join('')}</div>` : ''}${canAwaken(s) ? '<button class="menu_button" data-act="tab" data-v="sheet">각성할 수 있어요 — 캐릭터 탭 열기</button>' : ''}</div>` : '';
+  const rivalBox = (() => {
+    if (api.settings().rivals === false) return '';
+    const foes = (b.st.fighters ?? b.st.b?.fighters ?? []).filter(f => f.side === 'enemy' && f.codexId);
+    const rows = foes.map(f => { const r = recordOf(s, f.codexId), c = won ? counterFor(s, f.codexId) : null;
+      return r.met ? `<div class="rv-row"><b>${h(f.name)}</b> <small class="rv-rec">${h(recordText(r))}</small>${c ? `<div class="bt-note">다음에 만나면 「${h(c.skill)}」에 대비해 올 거예요.</div>` : !won && b.status === 'lose' ? '<div class="bt-note">이 상대에게 졌어요. 다음엔 다른 수를 준비해 보세요.</div>' : ''}</div>` : ''; }).join('');
+    return rows || b.stakes ? `<div class="bt-section"><div class="bt-sub">이 싸움이 남긴 것</div>${b.stakes ? `<div class="rv-stakes"><small>걸린 것</small>${h(b.stakes)} — <b>${won ? '지켜냈어요' : b.status === 'lose' ? '잃었어요' : '결판이 나지 않았어요'}</b></div>` : ''}${rows}</div>` : '';
+  })();
   return `<div class="pk-wrap"><div class="bt-section bt-result ${b.status}"><div class="bt-result-title">${label}</div>
       <div class="bt-note">${h(b.title || M.ko)} · ${Math.max(1, b.st.turn - 1)}턴${s.player ? ` · ${h(s.player.name)} HP ${s.player.hp}/${s.player.maxHp}` : ''}</div></div>
     ${messageBox(api.ui.lastEvents)}
     ${lines.length ? `<div class="bt-section"><div class="bt-sub">명장면</div>${lines.map(l => `<div class="bt-note">${h(l)}</div>`).join('')}</div>` : ''}
-    ${gainBox}${lootBox}${restBox}
+    ${rivalBox}${gainBox}${lootBox}${restBox}
     <div class="bt-section">
       <div class="lr-detail">${[['result', '승패만', '결과와 최종 상태만'], ['summary', '전투 요약', '명장면 위주'], ['full', '전체 로그', '모든 행동']].map(([k, l, d]) => `<label class="lr-opt ${(b.resultDetail ?? api.settings().resultDetail ?? 'summary') === k ? 'on' : ''}"><input type="radio" name="bt-detail" value="${k}" data-act="result-detail" ${(b.resultDetail ?? api.settings().resultDetail ?? 'summary') === k ? 'checked' : ''}><b>${l}</b><small>${d}</small></label>`).join('')}</div>
       <input type="text" class="text_pole" id="bt-result-comment" data-enter="send-result" placeholder="(선택) 결과와 같이 보낼 한마디 · 예: 숨을 고르며 검을 거둔다">
@@ -1368,7 +1380,7 @@ function codexTab(s) {
       const sh = api.rosterOf(e);
       const grown = api.hasRoster(e);
       const isNew = fresh.has(e.id);
-      return `<div class="bt-skillrow cx-row ${isNew ? 'cx-new' : ''}"><div class="bt-click cx-main" data-act="codex-open" data-v="${h(e.id)}">${isNew ? '<span class="cx-badge">NEW</span> ' : ''}<b>${h(e.name)}</b> <small>[${h(sh.tier || '?')}] ${typesFor(sh, p.typeSystem).map(x => h(typeName(x, p.typeSystem))).join('/')} · 스킬 ${sh.skills.length}${e.locked ? ' · 잠금' : ''}${grown ? ' · 성장' : ''}${s.companions.some(c => c.codexId === e.id) ? ' · 동행' : ''}</small>${isNew && e.why ? `<div class="bt-note">${h(e.why)}</div>` : ''}</div>
+      return `<div class="bt-skillrow cx-row ${isNew ? 'cx-new' : ''}"><div class="bt-click cx-main" data-act="codex-open" data-v="${h(e.id)}">${isNew ? '<span class="cx-badge">NEW</span> ' : ''}<b>${h(e.name)}</b> <small>[${h(sh.tier || '?')}] ${typesFor(sh, p.typeSystem).map(x => h(typeName(x, p.typeSystem))).join('/')} · 스킬 ${sh.skills.length}${e.locked ? ' · 잠금' : ''}${grown ? ' · 성장' : ''}${s.companions.some(c => c.codexId === e.id) ? ' · 동행' : ''}${(r => r.met ? ` · ${h(recordText(r))}` : '')(recordOf(s, e.id))}</small>${isNew && e.why ? `<div class="bt-note">${h(e.why)}</div>` : ''}</div>
         <span class="cx-quick"><button class="menu_button" data-act="codex-reroll" data-v="${h(e.id)}" title="설명으로 다시 생성 (등급도 다시 판단)" ${busy || e.locked ? 'disabled' : ''}>리롤</button><button class="menu_button" data-act="codex-archive" data-v="${h(e.id)}" data-on="1" title="보관함으로 옮기기 (전투·프롬프트에서 빠지고, 언제든 되돌릴 수 있어요)">보관</button></span></div>`;
     }).join('') : '<div class="bt-empty">아직 등록된 캐릭터가 없어요.</div>'}</div>${archiveList(p)}`;
 }
@@ -1430,8 +1442,19 @@ function codexEditor(s, p, id, list) {
         <button class="menu_button" data-act="codex-export" data-v="${h(entry.id)}">내보내기</button><button class="menu_button" data-act="codex-archive" data-v="${h(entry.id)}" data-on="1" data-back="1">보관</button></div>
       <details><summary class="sd-hint">JSON 직접 수정</summary><textarea id="bt-cx-json" class="text_pole bt-json">${h(JSON.stringify(entry.sheet, null, 1))}</textarea><button class="menu_button" data-act="codex-json" data-v="${h(entry.id)}">저장</button></details></div>`;
   return `${back}${card}${artSection(`codex:${entry.id}`, mode)}${editForm}${aiForm}${mode !== 'view' ? feedbackBox(entry.id, busy) : ''}${passiveBox(sh, entry.id, { mode, busy })}
-    <div class="bt-section"><div class="bt-sub">기술 <small class="sd-hint">클릭하면 상세 보기</small></div>${skillView(sh.skills, p, `cx:${entry.id}`)}</div>
+    ${rivalSection(s, entry)}<div class="bt-section"><div class="bt-sub">기술 <small class="sd-hint">클릭하면 상세 보기</small></div>${skillView(sh.skills, p, `cx:${entry.id}`)}</div>
     ${sh.desc && mode === 'view' ? `<div class="bt-section"><div class="sd-hint">${h(sh.desc)}</div></div>` : ''}${versionList(entry, p)}`;
+}
+
+/** {{user}}'s fights with this character in this chat: the record, each bout, and what they will come back ready for. */
+function rivalSection(s, entry) {
+  const r = recordOf(s, entry.id);
+  if (!r.met) return '';
+  const c = api.settings().rivals === false ? null : counterFor(s, entry.id);
+  const word = { win: '승', lose: '패', fled: '도주', stopped: '중단' };
+  return `<div class="bt-section"><div class="bt-sub">${h(s.player?.name ?? '나')}와의 전적 <small class="rv-rec">${h(recordText(r))}</small></div>
+    ${r.list.slice(-6).reverse().map(x => `<div class="rv-row"><b class="rv-r ${x.result}">${word[x.result] ?? x.result}</b> ${x.result === 'win' && x.top ? `「${h(x.top.skill)}」로 이김` : x.result === 'lose' ? '이 캐릭터에게 짐' : ''}${x.fell && x.result !== 'win' ? ' · 쓰러뜨림' : ''}${x.felled && x.result === 'win' ? ' · 나도 쓰러졌다 일어남' : ''}</div>`).join('')}
+    ${c ? `<div class="rv-ctr">다음 대결: ${h(counterText(c))}</div>` : ''}</div>`;
 }
 
 /** Save the codex form as typed (no AI): name, rank, look, aliases, description. */
